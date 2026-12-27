@@ -6,8 +6,8 @@
   "scripts": {
     "build": "next build",
     "build:lambda": "node ../../scripts/build-reference-lambda.mjs",
-    "prebuild": "pnpm --filter @reserbase/reference-next^... build",
-    "pretest:shared-auth": "pnpm --filter @reserbase/reference-next^... build",
+    "prebuild": "node ../../scripts/verification-build.mjs dependencies --host @reserbase/reference-next",
+    "pretest:shared-auth": "node ../../scripts/verification-build.mjs dependencies --host @reserbase/reference-next",
     "start": "next start",
     "test:lambda": "vitest run --config vitest.config.ts test/aws-lambda.test.ts",
     "test:production": "vitest run --config vitest.config.ts test/production-server.test.ts",

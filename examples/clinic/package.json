@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build-dependencies": "pnpm --filter @reserbase/example-clinic^... --workspace-concurrency=1 --if-present run build",
+    "build-dependencies": "node ../../scripts/verification-build.mjs dependencies --host @reserbase/example-clinic",
     "test": "pnpm run build-dependencies && vitest run --root . --config package.json test/reservation.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "next build",

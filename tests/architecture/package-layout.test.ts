@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
 
 import { expectedWorkspacePackages } from "../../scripts/check-package-boundaries.mjs";
+import { buildVerification } from "../../scripts/verification-build.mjs";
 
 const expectedWorkspaceEntries = [...expectedWorkspacePackages];
 const publicPackageEntries = expectedWorkspaceEntries.filter(([, directory]) =>
@@ -93,6 +94,15 @@ type RootVitestConfig = {
 };
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
+let verifiedPackageBuild: Promise<void> | undefined;
+
+function requireBuiltPackages() {
+  verifiedPackageBuild ??= buildVerification({
+    root: repositoryRoot,
+    packages: publicPackageEntries.map(([name]) => name),
+  });
+  return verifiedPackageBuild;
+}
 
 function expectVersionAtLeast(version: string, floor: string) {
   expect(version).toMatch(/^\d+\.\d+\.\d+$/u);
@@ -228,6 +238,7 @@ describe.each(publicPackageEntries)(
   "%s public entry point",
   (packageName, directory) => {
     test("does not advertise an unpublished source path", async () => {
+      await requireBuiltPackages();
       const manifest = await readManifest(packageName, directory);
       const packageRoot = resolve(repositoryRoot, directory);
       const sourcePath = resolve(packageRoot, "src/index.ts");
@@ -242,7 +253,7 @@ describe.each(publicPackageEntries)(
       };
 
       expect(entryPoint.packageName).toBe(packageName);
-    });
+    }, 60_000);
   },
 );
 
@@ -256,9 +267,7 @@ describe.each([
 ])("%s package archive", (packageName, directory) => {
   test("dry-run archive contains only usable build output", async () => {
     const packageRoot = resolve(repositoryRoot, directory);
-    await execFileAsync("pnpm", ["--filter", packageName, "build"], {
-      cwd: repositoryRoot,
-    });
+    await requireBuiltPackages();
     const { stdout } = await execFileAsync(
       "pnpm",
       ["--dir", packageRoot, "pack", "--dry-run", "--json"],
@@ -272,7 +281,7 @@ describe.each([
     const expectedPaths = await expectedPackageArchivePaths(packageRoot);
 
     expect(archivePaths).toEqual(expectedPaths);
-  }, 30_000);
+  }, 60_000);
 });
 
 test("package archive inventory rejects orphan compiled pairs", () => {
@@ -408,9 +417,7 @@ test("the protocol engine and its router resolve Koa 3.3.1 or later", async () =
 
 test("keeps protocol-engine types outside the public auth construction surface", async () => {
   const packageRoot = resolve(repositoryRoot, "packages/auth");
-  await execFileAsync("pnpm", ["--filter", "@reserbase/auth", "build"], {
-    cwd: repositoryRoot,
-  });
+  await requireBuiltPackages();
   const publicDeclarations = [
     await readFile(resolve(packageRoot, "dist/index.d.ts"), "utf8"),
     await readFile(
@@ -424,7 +431,7 @@ test("keeps protocol-engine types outside the public auth construction surface",
   expect(publicDeclarations).not.toContain("oidc-provider");
   expect(publicDeclarations).not.toMatch(/\bProvider\b/u);
   expect(publicDeclarations).not.toContain("AdapterPayload");
-}, 30_000);
+}, 60_000);
 
 test("keeps Next.js and React as host peers of the Next adapter", async () => {
   const adapter = await readManifest("@reserbase/next", "packages/next");
@@ -467,7 +474,7 @@ test("pins the reference host build dependency closure", async () => {
   );
 
   expect(host?.scripts?.prebuild).toBe(
-    "pnpm --filter @reserbase/reference-next^... build",
+    "node ../../scripts/verification-build.mjs dependencies --host @reserbase/reference-next",
   );
   expect(nextConfigModule.default.outputFileTracingIncludes).toEqual({
     "/*": ["./node_modules/better-sqlite3/**/*"],

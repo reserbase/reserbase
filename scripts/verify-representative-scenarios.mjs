@@ -238,15 +238,12 @@ async function main() {
     process.stdout.write(`Release evidence: ${evidence}\n`);
 
     if (!values["skip-build"]) {
-      const selectors = implementations.flatMap((implementation) => [
-        "--filter", `@reserbase/example-${implementation}^...`,
-      ]);
-      await command("pnpm", [
-        "--filter", "@reserbase/testing", ...selectors, "--workspace-concurrency=1", "--if-present", "run", "build",
-      ]);
-      for (const implementation of implementations) {
-        await command("pnpm", ["--dir", `examples/${implementation}`, "exec", "next", "build"]);
-      }
+      const { buildVerification } = await import("./verification-build.mjs");
+      await buildVerification({
+        root, packages: ["@reserbase/testing"],
+        hosts: implementations.map((implementation) => `@reserbase/example-${implementation}`),
+        run: command,
+      });
     }
     if (selected.some(({ surface }) => surface === "browser")) {
       if (runEnvironment.AGENT_BROWSER_EXECUTABLE_PATH === undefined && process.platform === "darwin") {

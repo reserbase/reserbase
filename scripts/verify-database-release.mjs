@@ -11,6 +11,7 @@ import { createServer } from "vite";
 
 import { verifyFunctionalReceipt } from "./run-stage-6-database-functional.mjs";
 import { assertSQLiteDeploymentDocumentation } from "./sqlite-release-documentation.mjs";
+import { buildVerification } from "./verification-build.mjs";
 import { archiveSource, command, withDatabases } from "./verify-representative-scenarios.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -112,20 +113,14 @@ async function historicalCoverage(path, tree, source, validate) {
 
 async function buildForDatabaseMatrix(phases, implementations) {
   if (!phases.some((phase) => phase !== "runtime")) return;
-  const filters = ["--filter", "@reserbase/testing", "--filter", "@reserbase/typeorm"];
+  const hosts = [];
   if (phases.some((phase) => phase === "functional" || phase === "contention")) {
-    for (const implementation of implementations) filters.push("--filter", `@reserbase/example-${implementation}^...`);
+    for (const implementation of implementations) hosts.push(`@reserbase/example-${implementation}`);
   }
-  if (phases.includes("functional")) filters.push("--filter", "@reserbase/reference-next^...");
-  await command("pnpm", [...filters, "--workspace-concurrency=1", "--if-present", "run", "build"]);
-  if (phases.some((phase) => phase === "functional" || phase === "contention")) {
-    for (const implementation of implementations) {
-      await command("pnpm", ["--dir", `examples/${implementation}`, "exec", "next", "build"]);
-    }
-  }
-  if (phases.includes("functional")) {
-    await command("pnpm", ["--dir", "apps/reference-next", "exec", "next", "build"]);
-  }
+  if (phases.includes("functional")) hosts.push("@reserbase/reference-next");
+  await buildVerification({
+    root, packages: ["@reserbase/testing", "@reserbase/typeorm"], hosts, run: command,
+  });
 }
 
 async function runFunctionalChecks(specs, environment, scratch, target, observe) {

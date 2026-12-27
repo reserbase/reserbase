@@ -82,7 +82,7 @@ describe("Stage 4 source verification", () => {
       "pnpm verify && pnpm test:stage-4:reference",
     );
     expect(manifest.scripts["test:stage-4:reference"]).toMatch(
-      /^pnpm --filter @reserbase\/reference-next build && /u,
+      /^node scripts\/verification-build\.mjs ensure --host @reserbase\/reference-next && /u,
     );
     expect(manifest.scripts["test:stage-4:reference"]).toContain(
       "--no-file-parallelism",
@@ -950,8 +950,8 @@ describe("Stage 4.2 exit verification", () => {
       "node tests/stage-4-1-caldav-client-acceptance.mjs --self-test",
     );
     expect(manifest.scripts["test:stage-4-2:caldav-profiles"]).toBe(
-      "pnpm --filter @reserbase/testing build && "
-        + "pnpm --filter @reserbase/reference-next build && "
+      "node scripts/verification-build.mjs ensure --package @reserbase/testing "
+        + "--host @reserbase/reference-next && "
         + "node tests/stage-4-2-caldav-profile-acceptance.mjs",
     );
     expect(manifest.scripts["verify:stage-4-2"]).toBe(
@@ -1580,10 +1580,9 @@ describe("Stage 4.2 exit verification", () => {
         ], { cwd: repositoryRoot });
         await executeFile("tar", ["-xf", archive, "-C", source]);
       }
-      await cp(
-        resolve(repositoryRoot, "package.json"),
-        resolve(source, "package.json"),
-      );
+      for (const path of ["package.json", "scripts/verification-build.mjs"]) {
+        await cp(resolve(repositoryRoot, path), resolve(source, path));
+      }
       await expect(stat(resolve(source, "packages/testing/dist")))
         .rejects.toMatchObject({ code: "ENOENT" });
       await expect(stat(resolve(source, "apps/reference-next/.next")))

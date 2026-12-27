@@ -290,7 +290,10 @@ async function main() {
       console.log(`Packed consumer at minimum runtime: ${JSON.stringify({ runtime: process.version, archives, consumer })}`);
       return;
     }
-    command("pnpm", ["--recursive", "--filter", "./packages/**", "--workspace-concurrency=1", "build"]);
+    const { buildVerification } = await import("./verification-build.mjs");
+    await buildVerification({
+      root, packages: packages.map((name) => `@reserbase/${name}`), fresh: true, run: command,
+    });
     const license = await readFile(join(root, "LICENSE"), "utf8");
     const notice = await readFile(join(root, "NOTICE"), "utf8");
     const tarballs = {};

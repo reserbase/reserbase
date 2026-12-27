@@ -1,4 +1,5 @@
 import { withDatabases } from "./verify-representative-scenarios.mjs";
+import { buildVerification } from "./verification-build.mjs";
 import { executeVerificationCommand } from "./verification-process.mjs";
 
 function selectedDialect(arguments_) {
@@ -29,9 +30,11 @@ async function run(command, arguments_, environment = process.env) {
 
 const dialect = selectedDialect(process.argv.slice(2));
 try {
-  for (const name of ["core", "typeorm", "server"]) {
-    await run("pnpm", ["--filter", `@reserbase/${name}`, "build"]);
-  }
+  await buildVerification({
+    packages: ["@reserbase/testing", "@reserbase/typeorm", "@reserbase/server"],
+    dependenciesOf: ["@reserbase/reference-next"],
+    run,
+  });
   await withDatabases([dialect], (record) => {
     process.stdout.write(JSON.stringify({ type: "delivery-resource", ...record }) + "\n");
   }, async ({ environment }) => {

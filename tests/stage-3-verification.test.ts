@@ -10,7 +10,7 @@ import {
 const repositoryRoot = resolve(import.meta.dirname, "..");
 
 describe("Stage 3 source verification", () => {
-  test("serializes recursive builds, typechecks, and test files", async () => {
+  test("keeps the serial verification entry points", async () => {
     const manifest = JSON.parse(
       await readFile(resolve(repositoryRoot, "package.json"), "utf8"),
     ) as {
@@ -18,7 +18,7 @@ describe("Stage 3 source verification", () => {
     };
 
     expect(manifest.scripts["build:verification"]).toBe(
-      "pnpm --recursive --workspace-concurrency=1 --if-present run build",
+      "node scripts/verification-build.mjs workspace",
     );
     expect(manifest.scripts["typecheck:verification"]).toBe(
       "pnpm --recursive --workspace-concurrency=1 --if-present run typecheck",
