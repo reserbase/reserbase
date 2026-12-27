@@ -5,13 +5,16 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'full' || 'routine' }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 env:
   NEXT_TELEMETRY_DISABLED: '1'
@@ -55,22 +58,47 @@ jobs:
 
       - name: Build workspace
         if: steps.scope.outputs.scope != 'documentation'
-        run: pnpm build:verification
+        env:
+          CI_SCOPE: ${{ steps.scope.outputs.scope }}
+          CI_EXAMPLES: ${{ steps.scope.outputs.examples }}
+        run: node scripts/run-ci.mjs build
 
       - name: Check types
         if: steps.scope.outputs.scope != 'documentation'
         run: pnpm typecheck:verification
 
+      - name: Check generated SDK
+        if: steps.scope.outputs.scope == 'client'
+        run: pnpm --filter @reserbase/sdk check:generated
+
       - name: Run unit tests
         if: steps.scope.outputs.scope != 'documentation'
-        run: pnpm test:unit --no-file-parallelism
+        env:
+          CI_SCOPE: ${{ steps.scope.outputs.scope }}
+          CI_EXAMPLES: ${{ steps.scope.outputs.examples }}
+        run: node scripts/run-ci.mjs unit
 
       - name: Check package boundaries
         if: steps.scope.outputs.scope != 'documentation'
         run: pnpm check:boundaries
 
+      - name: Run selected example tests
+        if: steps.scope.outputs.examples != ''
+        env:
+          CI_SCOPE: ${{ steps.scope.outputs.scope }}
+          CI_EXAMPLES: ${{ steps.scope.outputs.examples }}
+        run: node scripts/run-ci.mjs examples
+
+      - name: Run complete example tests
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: pnpm --filter '@reserbase/example-*' --workspace-concurrency=1 --if-present run test
+
       - name: Run database integration tests
-        if: steps.scope.outputs.scope != 'documentation' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: >-
+          github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+           steps.scope.outputs.scope != 'documentation' &&
+           steps.scope.outputs.scope != 'client' && steps.scope.outputs.scope != 'examples')
         shell: bash
         run: |
           node --input-type=module <<'NODE'

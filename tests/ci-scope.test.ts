@@ -1,10 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const script = resolve(import.meta.dirname, "../scripts/ci-scope.mjs");
+const runner = resolve(import.meta.dirname, "../scripts/run-ci.mjs");
+const root = resolve(import.meta.dirname, "..");
 let scratch: string;
 let repository: string;
 let base: string;
@@ -193,6 +195,81 @@ describe("CI scope", () => {
     const after = commit();
     expect(scope("release", { before: base, after })).toBe("scope=full");
   });
+
+  it.each(["schedule", "workflow_dispatch"])("runs full CI on %s regardless of changes", (event) => {
+    write("README.md");
+    const after = commit();
+    expect(scope(event, { before: base, after })).toBe("scope=full");
+  });
+
+  it("selects the product tier for persistence and auth source changes", () => {
+    write("packages/typeorm/src/repositories/bookings.ts");
+    write("packages/auth/src/session.ts");
+    expect(push(commit())).toBe("scope=product");
+  });
+
+  it("selects the client tier when only SDK source or tests and public prose change", () => {
+    write("packages/sdk/src/booking-client.ts");
+    write("packages/sdk/test/booking-client.test.ts");
+    write("README.md");
+    expect(push(commit())).toBe("scope=client");
+  });
+
+  it("selects the product tier for SDK and critical package source changes", () => {
+    write("packages/sdk/src/booking-client.ts");
+    write("packages/server/src/operations/booking.ts");
+    expect(push(commit())).toBe("scope=product");
+  });
+
+  it("selects all changed presentation hosts alongside public prose", () => {
+    write("examples/museum/src/browser-app.tsx");
+    write("examples/clinic/app/page.tsx");
+    write("README.md");
+    expect(push(commit())).toBe('scope=examples\nexamples=["clinic","museum"]');
+  });
+
+  it("selects a host for its local SQLite fixture and reservation test", () => {
+    write("examples/academy/src/fixture.ts");
+    write("examples/academy/test/reservation.test.ts");
+    expect(push(commit())).toBe('scope=examples\nexamples=["academy"]');
+  });
+
+  it.each([
+    ["examples/auto-service/src/extension.ts", '["auto-service","clinic"]'],
+    ["examples/salon/app/api/reserbase/route.ts", '["clinic","salon"]'],
+    ["examples/clinic/package.json", '["clinic"]'],
+    ["examples/shared/src/production-host.ts", '["clinic"]'],
+    ["packages/testing/src/process/owned-process.ts", '["clinic"]'],
+    ["packages/testing/test/owned-process.test.ts", '["clinic"]'],
+    ["scripts/verification-process.mjs", '["clinic"]'],
+    ["tests/stage-4-verification.test.ts", '["clinic"]'],
+    ["packages/unknown/src/index.ts", '["clinic"]'],
+  ])("uses full CI when a narrowed change also touches %s", (path, examples) => {
+    write("examples/clinic/app/page.tsx");
+    write(path);
+    expect(push(commit())).toBe(`scope=full\nexamples=${examples}`);
+  });
+
+  it("uses full CI when a product change also touches an example", () => {
+    write("examples/clinic/app/page.tsx");
+    write("packages/auth/src/session.ts");
+    expect(push(commit())).toBe('scope=full\nexamples=["clinic"]');
+  });
+
+  it("checks the old source of an example rename", () => {
+    write("examples/clinic/app/api/reserbase/route.ts");
+    commit();
+    const before = git("rev-parse", "HEAD");
+    git("mv", "examples/clinic/app/api/reserbase/route.ts", "examples/clinic/app/page.tsx");
+    expect(push(commit(), before)).toBe('scope=full\nexamples=["clinic"]');
+  });
+
+  it("uses full CI when a product file is deleted", () => {
+    write("packages/typeorm/src/legacy.ts");
+    const before = commit();
+    git("rm", "packages/typeorm/src/legacy.ts");
+    expect(push(commit(), before)).toBe("scope=full");
+  });
 });
 
 describe("README image checks", () => {
@@ -220,5 +297,103 @@ describe("README image checks", () => {
     write("docs/assets/reserbase.png", Buffer.from("89504e470d0a1a0a", "hex"));
     const result = checkImages();
     expect(result.status, result.stderr).toBe(0);
+  });
+});
+
+describe("routine CI commands", () => {
+  beforeEach(() => {
+    write("packages/core/package.json", '{"name":"@reserbase/core"}');
+    write("examples/shared/package.json", '{"name":"@reserbase/example-shared"}');
+    write("scripts/verification-build.mjs", 'console.log(JSON.stringify(["build", ...process.argv.slice(2)]));');
+    write("bin/pnpm", `#!${process.execPath}
+console.log(JSON.stringify(["pnpm", ...process.argv.slice(2)]));
+`);
+    chmodSync(join(repository, "bin/pnpm"), 0o755);
+  });
+
+  function run(phase: string, ciScope: string, examples = "") {
+    const result = spawnSync(process.execPath, [runner, phase], {
+      cwd: repository,
+      encoding: "utf8",
+      env: {
+        ...process.env, CI_SCOPE: ciScope, CI_EXAMPLES: examples,
+        PATH: [join(repository, "bin"), process.env.PATH].join(delimiter),
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+  }
+
+  it("builds workspace packages and only the selected production hosts", () => {
+    expect(run("build", "examples", '["clinic","museum"]')).toEqual([[
+      "build", "ensure", "--package", "@reserbase/core", "--package", "@reserbase/example-shared",
+      "--host", "@reserbase/example-clinic", "--host", "@reserbase/example-museum",
+    ]]);
+  });
+
+  it("runs the published test entry points of selected examples", () => {
+    expect(run("examples", "examples", '["clinic","museum"]')).toEqual([
+      ["pnpm", "--dir", "examples/clinic", "test"],
+      ["pnpm", "--dir", "examples/museum", "test"],
+    ]);
+  });
+
+  it("runs only selected example tests when a changed example also requires full CI", () => {
+    expect(run("examples", "full", '["clinic"]')).toEqual([
+      ["pnpm", "--dir", "examples/clinic", "test"],
+    ]);
+  });
+
+  it("runs the original complete workspace build on unclassified changes", () => {
+    expect(run("build", "unclassified")).toEqual([["pnpm", "build:verification"]]);
+  });
+
+  it("selects the CI test project only on a narrowed scope", () => {
+    expect(run("unit", "product")).toEqual([[
+      "pnpm", "test:unit", "--no-file-parallelism", "--config", "vitest.ci.config.ts",
+    ]]);
+  });
+
+  it("runs the full unit suite with serial execution by default", () => {
+    expect(run("unit", "full")).toEqual([["pnpm", "test:unit", "--no-file-parallelism"]]);
+  });
+});
+
+describe("actual Vitest collection", () => {
+  const processTests = [
+    "tests/verification-build.test.ts",
+    "tests/verification-process.test.ts",
+    "packages/testing/test/owned-process.test.ts",
+  ];
+  const profileTest = "tests/stage-4-verification.test.ts";
+
+  function listTests(ciScope: string, config = "vitest.ci.config.ts") {
+    const result = spawnSync(process.execPath, [
+      "node_modules/vitest/vitest.mjs", "list", "--project", "unit", "--config", config, "--filesOnly",
+    ], { cwd: root, encoding: "utf8", env: { ...process.env, CI_SCOPE: ciScope } });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim().split("\n").map((line) => line.replace(/^\[unit\] /u, ""));
+  }
+
+  it("keeps the complete default suite even with an inherited CI scope", () => {
+    expect(listTests("examples", "vitest.config.ts")).toEqual(expect.arrayContaining([...processTests, profileTest]));
+  });
+
+  it("keeps the complete suite when the dedicated config has no scope", () => {
+    expect(listTests("")).toEqual(expect.arrayContaining([...processTests, profileTest]));
+  });
+
+  it("omits only infrastructure self-tests on the product and client tiers", () => {
+    const complete = listTests("full");
+    const expected = complete.filter((path) => !processTests.includes(path));
+    expect(listTests("product").sort()).toEqual(expected.sort());
+    expect(listTests("client").sort()).toEqual(expected);
+  });
+
+  it("omits the reference profile self-test on the isolated example tier", () => {
+    const complete = listTests("full");
+    expect(listTests("examples").sort()).toEqual(
+      complete.filter((path) => ![...processTests, profileTest].includes(path)).sort(),
+    );
   });
 });
