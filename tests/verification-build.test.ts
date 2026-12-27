@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
+import { buildVerification } from "../scripts/verification-build.mjs";
 import { verificationBuildCommand } from "../scripts/verify-representative-scenarios.mjs";
 
 const repository = resolve(import.meta.dirname, "..");
@@ -17,9 +18,19 @@ const hosts = [
   "examples/museum",
   "examples/salon",
 ];
+const packages = [
+  ["packages/core", "core"],
+  ["packages/testing", "testing", "core"],
+  ["examples/shared", "example-shared", "testing"],
+];
+const outputs = { package: ["index.js", "internal.js"], next: ["BUILD_ID", "server.js"] };
+const sharedPackages = { packages: ["@reserbase/example-shared"] };
+const referenceHost = { hosts: ["@reserbase/reference-next"] };
+const packageBuildCommands = ["package:core", "package:testing", "package:shared"];
 const temporaryDirectories: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const path of temporaryDirectories.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
@@ -42,7 +53,6 @@ function fixture() {
     scripts: {
       "build:verification": manifest(".").scripts["build:verification"],
       "test:stage-3:reference": manifest(".").scripts["test:stage-3:reference"],
-      "build:publication": "node --input-type=module --eval 'import { buildVerification } from \"./scripts/verification-build.mjs\"; await buildVerification({ packages: [\"@reserbase/testing\"], fresh: true });'",
     },
   }));
   write("record.mjs", `
@@ -61,7 +71,7 @@ function fixture() {
     if (phase === "package" || phase === "next") {
       const directory = phase === "package" ? "dist" : ".next";
       mkdirSync(directory, { recursive: true });
-      for (const file of phase === "package" ? ["index.js", "internal.js"] : ["BUILD_ID", "server.js"]) {
+      for (const file of ${JSON.stringify(outputs)}[phase]) {
         writeFileSync(directory + "/" + file, phase);
       }
       if (phase === "next") symlinkSync("server.js", directory + "/external-module");
@@ -69,17 +79,10 @@ function fixture() {
     const command = phase === "next" && process.env.npm_command === "exec" ? "pnpm-exec:next" : phase;
     appendFileSync(resolve(root, "commands.log"), command + ":" + name + "\\n");
   `);
-  for (const path of ["scripts/verification-build.mjs", "scripts/verification-process.mjs"]) {
-    if (existsSync(join(repository, path))) {
-      mkdirSync(join(root, "scripts"), { recursive: true });
-      copyFileSync(join(repository, path), join(root, path));
-    }
-  }
-  for (const [path, name, dependency] of [
-    ["packages/core", "core"],
-    ["packages/testing", "testing", "core"],
-    ["examples/shared", "example-shared", "testing"],
-  ]) {
+  mkdirSync(join(root, "scripts"));
+  const buildScript = "scripts/verification-build.mjs";
+  copyFileSync(join(repository, buildScript), join(root, buildScript));
+  for (const [path, name, dependency] of packages) {
     write(`${path}/package.json`, JSON.stringify({
       name: `@reserbase/${name}`,
       version: "1.0.0",
@@ -100,14 +103,46 @@ function fixture() {
   return {
     root,
     write,
-    run(args: string[], environment: NodeJS.ProcessEnv = {}) {
+    run(args: string[]) {
       const log = join(root, "commands.log");
       rmSync(log, { force: true });
       const result = spawnSync("pnpm", args, {
-        cwd: root, env: { ...process.env, ...environment }, encoding: "utf8", timeout: 30_000,
+        cwd: root, encoding: "utf8", timeout: 30_000,
       });
       expect(result.status, result.stdout + result.stderr).toBe(0);
       return existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+    },
+    async build(selection: { packages?: string[]; hosts?: string[]; fresh?: boolean }) {
+      const commands: string[] = [];
+      function emit(project: string, phase: keyof typeof outputs) {
+        const directory = join(project, phase === "package" ? "dist" : ".next");
+        for (const file of outputs[phase]) write(join(directory, file), phase);
+        if (phase === "next") symlinkSync("server.js", join(root, directory, "external-module"));
+        commands.push(`${phase}:${basename(project)}`);
+      }
+      await buildVerification({
+        ...selection, root,
+        run(command: string, args: string[], { cwd = root, environment }: {
+          cwd?: string; environment?: NodeJS.ProcessEnv;
+        } = {}) {
+          if (command === "pnpm") {
+            const selected = args.flatMap((argument, index) => argument === "--filter" ? [args[index + 1]] : []);
+            expect(selected.length).toBeGreaterThan(0);
+            for (const name of selected) {
+              const project = packages.find(([, packageName]) => name === `@reserbase/${packageName}`);
+              if (!project) throw new Error(`Unknown fixture package ${name}`);
+              emit(project[0], "package");
+            }
+          } else {
+            const bin = join(cwd, "node_modules", ".bin");
+            expect(command).toBe(join(bin, "next"));
+            expect(args).toEqual(["build"]);
+            expect(environment?.PATH?.split(delimiter)[0]).toBe(bin);
+            emit(relative(root, cwd), "next");
+          }
+        },
+      });
+      return commands;
     },
   };
 }
@@ -116,7 +151,7 @@ test("builds each shared package in dependency order before the seven local Next
   const workspace = fixture();
   const commands = workspace.run(["build:verification"]);
 
-  expect(commands.slice(0, 3)).toEqual(["package:core", "package:testing", "package:shared"]);
+  expect(commands.slice(0, 3)).toEqual(packageBuildCommands);
   expect(commands.slice(3).sort()).toEqual([
     "next:academy", "next:auto-service", "next:clinic", "next:meeting-room",
     "next:museum", "next:reference-next", "next:salon",
@@ -136,13 +171,12 @@ test("keeps the release environment when launching a host from its own directory
   ], { cwd, environment: { PATH: path, RESERBASE_BUILD_TEST_OVERRIDE: "discarded" } });
 });
 
-test("publication builds selected packages afresh even when compatible outputs exist", () => {
+test("publication builds selected packages afresh even when compatible outputs exist", async () => {
   const workspace = fixture();
-  const exampleTest = ["--dir", "examples/academy", "test"];
-  workspace.run(exampleTest);
-
-  expect(workspace.run(["build:publication"])).toEqual(["package:core", "package:testing"]);
-  expect(workspace.run(exampleTest)).toEqual(["test:academy"]);
+  await workspace.build(sharedPackages);
+  expect(await workspace.build({ packages: ["@reserbase/testing"], fresh: true }))
+    .toEqual(["package:core", "package:testing"]);
+  expect(await workspace.build(sharedPackages)).toEqual([]);
 }, 40_000);
 
 test.each([
@@ -151,42 +185,42 @@ test.each([
 ])("a standalone example %s compiles its dependencies in a clean workspace", (command, last) => {
   const workspace = fixture();
   expect(workspace.run(["--dir", "examples/academy", command])).toEqual([
-    "package:core", "package:testing", "package:shared", last,
+    ...packageBuildCommands, last,
   ]);
 }, 40_000);
 
-test("reuses compatible packages and rebuilds after a dependency changes or loses an output", () => {
+test("reuses compatible packages and rebuilds after a dependency changes or loses an output", async () => {
   const workspace = fixture();
-  const exampleTest = ["--dir", "examples/academy", "test"];
-  workspace.run(exampleTest);
+  await workspace.build(sharedPackages);
 
-  expect(workspace.run(exampleTest)).toEqual(["test:academy"]);
+  expect(await workspace.build(sharedPackages)).toEqual([]);
   const shimNodePath = [
     join(workspace.root, "node_modules/.pnpm/vitest-fixture/node_modules"),
     process.env.NODE_PATH,
   ].filter(Boolean).join(delimiter);
-  expect(workspace.run(exampleTest, { NODE_PATH: shimNodePath })).toEqual(["test:academy"]);
+  vi.stubEnv("NODE_PATH", shimNodePath);
+  expect(await workspace.build(sharedPackages)).toEqual([]);
   workspace.write("packages/core/src/index.ts", "export const input = 2;\n");
-  expect(workspace.run(exampleTest)).toEqual(["package:core", "package:testing", "package:shared", "test:academy"]);
+  expect(await workspace.build(sharedPackages)).toEqual(packageBuildCommands);
   rmSync(join(workspace.root, "packages/core/dist/internal.js"));
-  expect(workspace.run(exampleTest)).toContain("package:core");
+  expect(await workspace.build(sharedPackages)).toContain("package:core");
   expect(existsSync(join(workspace.root, "packages/core/dist/internal.js"))).toBe(true);
-  expect(workspace.run(exampleTest, { NODE_PATH: join(workspace.root, "external-modules") }))
-    .toEqual(["package:core", "package:testing", "package:shared", "test:academy"]);
+  vi.stubEnv("NODE_PATH", join(workspace.root, "external-modules"));
+  expect(await workspace.build(sharedPackages)).toEqual(packageBuildCommands);
 }, 70_000);
 
-test("reuses a compatible reference host and rebuilds it when the fixture build environment differs", () => {
+test("reuses a compatible reference host and rebuilds it when the fixture build environment differs", async () => {
   const workspace = fixture();
-  workspace.run(["test:stage-3:reference"], { RESERBASE_REFERENCE_FIXTURE_BUILD: "0" });
+  vi.stubEnv("RESERBASE_REFERENCE_FIXTURE_BUILD", "0");
+  expect(workspace.run(["test:stage-3:reference"])).toEqual([
+    ...packageBuildCommands, "next:reference-next", "test:reference-next",
+  ]);
 
-  expect(workspace.run(["test:stage-3:reference"], { RESERBASE_REFERENCE_FIXTURE_BUILD: "0" }))
-    .toEqual(["test:reference-next"]);
-  expect(workspace.run(["test:stage-3:reference"], { RESERBASE_REFERENCE_FIXTURE_BUILD: "1" }))
-    .toEqual(["next:reference-next", "test:reference-next"]);
+  expect(await workspace.build(referenceHost)).toEqual([]);
+  vi.stubEnv("RESERBASE_REFERENCE_FIXTURE_BUILD", "1");
+  expect(await workspace.build(referenceHost)).toEqual(["next:reference-next"]);
   rmSync(join(workspace.root, "apps/reference-next/.next/external-module"));
-  expect(workspace.run(["test:stage-3:reference"], { RESERBASE_REFERENCE_FIXTURE_BUILD: "1" }))
-    .toEqual(["next:reference-next", "test:reference-next"]);
+  expect(await workspace.build(referenceHost)).toEqual(["next:reference-next"]);
   rmSync(join(workspace.root, "apps/reference-next/.next/server.js"));
-  expect(workspace.run(["test:stage-3:reference"], { RESERBASE_REFERENCE_FIXTURE_BUILD: "1" }))
-    .toEqual(["next:reference-next", "test:reference-next"]);
+  expect(await workspace.build(referenceHost)).toEqual(["next:reference-next"]);
 }, 70_000);
