@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -57,6 +58,30 @@ type EngineFixture = Readonly<{
   liveDatabaseTimeAliasReads: () => number;
   namespace: DatabaseNamespace;
 }>;
+
+type FixturePhase = "setup" | "migrations" | "seed" | "execution" | "teardown";
+type FixtureMilliseconds = Record<FixturePhase, number> & { target?: string };
+
+const caseFixtureTimings = new AsyncLocalStorage<FixtureMilliseconds[]>();
+
+function recordFixture() {
+  const times: FixtureMilliseconds = { setup: 0, migrations: 0, seed: 0, execution: 0, teardown: 0 };
+  caseFixtureTimings.getStore()?.push(times);
+  return times;
+}
+
+async function timeFixturePhase<T>(
+  times: FixtureMilliseconds,
+  phase: FixturePhase,
+  run: () => Promise<T>,
+) {
+  const started = performance.now();
+  try {
+    return await run();
+  } finally {
+    times[phase] += performance.now() - started;
+  }
+}
 
 const allMatrixCases = [
   { dialect: "postgres", mode: "postgres-schema" },
@@ -293,17 +318,30 @@ async function seedBase(fixture: EngineFixture) {
   }
 }
 
-async function createEngineFixture(
+async function disposeFixture(databaseFixture: DatabaseFixture, source: DataSource | undefined) {
+  try {
+    if (source?.isInitialized) await source.destroy();
+  } finally {
+    await databaseFixture.dispose();
+  }
+}
+
+async function withFixture<T>(
   matrixCase: MatrixCase,
+  run: (fixture: EngineFixture) => Promise<T>,
   databaseTimeMode: "FIXED" | "LIVE" = "FIXED",
 ) {
-  const databaseFixture = await createDatabaseFixture(matrixCase.dialect);
-  const namespace = namespaceFor(matrixCase, databaseFixture);
-  const configuration = createReserbaseDataSourceConfiguration(namespace);
-  const dataSource = databaseFixture.createDataSource(configuration);
+  const times = recordFixture();
+  const databaseFixture = await timeFixturePhase(times, "setup", () => createDatabaseFixture(matrixCase.dialect));
+  let source: DataSource | undefined;
   try {
-    await dataSource.initialize();
-    await dataSource.runMigrations();
+    const namespace = namespaceFor(matrixCase, databaseFixture);
+    times.target = `${databaseFixture.dialect}-${namespace.strategy}`;
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    const dataSource = databaseFixture.createDataSource(configuration);
+    source = dataSource;
+    await timeFixturePhase(times, "setup", () => dataSource.initialize());
+    await timeFixturePhase(times, "migrations", () => dataSource.runMigrations());
     const liveDatabaseTime = databaseTimeMode === "LIVE"
       ? observeLiveDatabaseTime(dataSource)
       : undefined;
@@ -317,37 +355,10 @@ async function createEngineFixture(
       liveDatabaseTimeAliasReads: liveDatabaseTime?.aliasReads ?? (() => 0),
       namespace,
     };
-    await seedBase(fixture);
-    return fixture;
-  } catch (error) {
-    if (dataSource.isInitialized) {
-      await dataSource.destroy();
-    }
-    await databaseFixture.dispose();
-    throw error;
-  }
-}
-
-async function disposeFixture(fixture: EngineFixture) {
-  try {
-    if (fixture.dataSource.isInitialized) {
-      await fixture.dataSource.destroy();
-    }
+    await timeFixturePhase(times, "seed", () => seedBase(fixture));
+    return await timeFixturePhase(times, "execution", () => run(fixture));
   } finally {
-    await fixture.databaseFixture.dispose();
-  }
-}
-
-async function withFixture<T>(
-  matrixCase: MatrixCase,
-  run: (fixture: EngineFixture) => Promise<T>,
-  databaseTimeMode: "FIXED" | "LIVE" = "FIXED",
-) {
-  const fixture = await createEngineFixture(matrixCase, databaseTimeMode);
-  try {
-    return await run(fixture);
-  } finally {
-    await disposeFixture(fixture);
+    await timeFixturePhase(times, "teardown", () => disposeFixture(databaseFixture, source));
   }
 }
 
@@ -1562,70 +1573,68 @@ async function runMigrationReversal(
   hostMarkerActual: string;
   snapshots: readonly ReservationMigrationSnapshot[];
 }>> {
-  const databaseFixture = await createDatabaseFixture(matrixCase.dialect);
-  const namespace = namespaceFor(matrixCase, databaseFixture);
-  const configuration = createReserbaseDataSourceConfiguration(namespace);
-  const migrations = configuration.migrations.filter((Migration) => {
-    const name = new Migration().name;
-    return name !== undefined && Number(migrationOrdinal(name)) <= 10;
-  });
+  const times = recordFixture();
+  const databaseFixture = await timeFixturePhase(times, "setup", () => createDatabaseFixture(matrixCase.dialect));
   const snapshots: ReservationMigrationSnapshot[] = [];
   let dataSource: DataSource | undefined;
   try {
+    const namespace = namespaceFor(matrixCase, databaseFixture);
+    times.target = `${databaseFixture.dialect}-${namespace.strategy}`;
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    const migrations = configuration.migrations.filter((Migration) => {
+      const name = new Migration().name;
+      return name !== undefined && Number(migrationOrdinal(name)) <= 10;
+    });
     for (let index = 0; index < migrations.length; index += 1) {
-      dataSource = databaseFixture.createDataSource({
+      const source = databaseFixture.createDataSource({
         ...configuration,
         migrations: migrations.slice(0, index + 1),
       });
-      await dataSource.initialize();
+      dataSource = source;
+      await timeFixturePhase(times, "setup", () => source.initialize());
       if (index === 0) {
-        await createHostMarker(dataSource);
+        await timeFixturePhase(times, "setup", () => createHostMarker(source));
       }
-      const applied = await dataSource.runMigrations();
+      const applied = await timeFixturePhase(times, "migrations", () => source.runMigrations());
       if (applied.length !== 1) {
         throw new Error("Migration up step did not apply exactly one migration.");
       }
       const ordinal = migrationOrdinal(applied[0]!.name);
-      snapshots.push({
-        actual: await migrationObjectSet(dataSource, namespace),
+      snapshots.push(await timeFixturePhase(times, "execution", async () => ({
+        actual: await migrationObjectSet(source, namespace),
         direction: "UP",
         label: `up-${ordinal}`,
-        namespaceExists: await namespaceExists(dataSource, namespace),
+        namespaceExists: await namespaceExists(source, namespace),
         stageTwoReverse: false,
-      });
-      await dataSource.destroy();
+      })));
+      await timeFixturePhase(times, "teardown", () => source.destroy());
       dataSource = undefined;
     }
 
-    dataSource = databaseFixture.createDataSource({
+    const source = databaseFixture.createDataSource({
       ...configuration,
       migrations,
     });
-    await dataSource.initialize();
+    dataSource = source;
+    await timeFixturePhase(times, "setup", () => source.initialize());
     for (let index = migrations.length - 1; index >= 0; index -= 1) {
       const ordinal = migrationOrdinal(migrations[index]!.name);
-      await dataSource.undoLastMigration();
-      snapshots.push({
-        actual: await migrationObjectSet(dataSource, namespace),
+      await timeFixturePhase(times, "migrations", () => source.undoLastMigration());
+      snapshots.push(await timeFixturePhase(times, "execution", async () => ({
+        actual: await migrationObjectSet(source, namespace),
         direction: "DOWN",
         label: `down-${ordinal}`,
-        namespaceExists: await namespaceExists(dataSource, namespace),
+        namespaceExists: await namespaceExists(source, namespace),
         stageTwoReverse: Number(ordinal) >= 5,
-      });
+      })));
     }
-    return Object.freeze({
-      finalNamespaceExists: await namespaceExists(dataSource, namespace),
-      hostMarkerActual: await hostMarkerValue(dataSource),
+    return await timeFixturePhase(times, "execution", async () => Object.freeze({
+      finalNamespaceExists: await namespaceExists(source, namespace),
+      hostMarkerActual: await hostMarkerValue(source),
       snapshots: Object.freeze(snapshots),
-    });
+    }));
   } finally {
-    try {
-      if (dataSource?.isInitialized) {
-        await dataSource.destroy();
-      }
-    } finally {
-      await databaseFixture.dispose();
-    }
+    await timeFixturePhase(times, "teardown", () => disposeFixture(databaseFixture, dataSource));
   }
 }
 
@@ -3135,7 +3144,11 @@ for (const matrixCase of matrixCases) {
   const harness = harnessFor(matrixCase);
   describe(`Stage 2 reservation engine matrix: ${matrixCase.mode}`, () => {
     for (const contractCase of createReservationEngineContractCases(harness)) {
-      test(contractCase.name, { timeout: 120_000 }, contractCase.run);
+      test(contractCase.name, { timeout: 120_000 }, ({ task }) => {
+        const fixtureMilliseconds: FixtureMilliseconds[] = [];
+        Object.assign(task.meta, { fixtureMilliseconds });
+        return caseFixtureTimings.run(fixtureMilliseconds, contractCase.run);
+      });
     }
   });
 }

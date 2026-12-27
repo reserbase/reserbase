@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { relative } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 const referenceConfig = ["--config", "apps/reference-next/vitest.config.ts"];
+const isolatedFiles = ["--no-file-parallelism", "--isolate"];
 const sqliteServerSuites = [
   "audit-idempotency", "auth-routes", "booking-series", "booking-transitions",
   "caldav-server", "delivery-administration", "extensions", "host-booking",
@@ -18,13 +20,14 @@ function suite(id, files, {
   pattern,
   env = {},
   timeoutMilliseconds,
+  fixtureTarget,
   config = ["--project", "integration"],
 } = {}) {
   return {
-    id, files, env, pattern, requiredNames,
-    collectArgs: ["exec", "vitest", "list", "--no-file-parallelism", ...config, ...files, "--json"],
+    id, files, env, config, pattern, requiredNames, timeoutMilliseconds, fixtureTarget,
+    collectArgs: ["exec", "vitest", "list", ...isolatedFiles, ...config, ...files, "--json"],
     args: [
-      "exec", "vitest", "run", "--no-file-parallelism", "--no-allowOnly",
+      "exec", "vitest", "run", ...isolatedFiles, "--no-allowOnly",
       ...config,
       ...files,
       ...(pattern === undefined ? [] : ["--testNamePattern", pattern]),
@@ -33,14 +36,42 @@ function suite(id, files, {
   };
 }
 
-export function verifyFunctionalReceipt(root, spec, collected, report) {
-  assert(report.success && report.numPassedTests > 0 && report.numFailedTests === 0
-    && report.numFailedTestSuites === 0 && (report.numRuntimeErrorTestSuites ?? 0) === 0,
-  `Functional suite ${spec.id} did not pass`);
-  const files = new Set(spec.files);
-  assert.deepEqual(new Set(collected.map(({ file }) => relative(root, file))), files,
-    "Collected release files differ from the suite specification");
+export function planFunctionalBatches(specs) {
+  assert(specs.length > 0, "No functional suites were selected");
+  const groups = [];
+  const ids = new Set();
+  for (const spec of specs) {
+    assert(/^[a-z0-9-]+$/u.test(spec.id) && !ids.has(spec.id), "Invalid or duplicate functional suite");
+    ids.add(spec.id);
+    const { config, env, pattern, timeoutMilliseconds } = spec;
+    const options = { config, env, pattern, timeoutMilliseconds };
+    const previous = groups.at(-1);
+    if (previous !== undefined && isDeepStrictEqual(previous.options, options)) previous.specs.push(spec);
+    else groups.push({ options, specs: [spec] });
+  }
+  return groups.map(({ options, specs }) => {
+    const files = specs.flatMap(({ files }) => files);
+    assert.equal(new Set(files).size, files.length, "Batched functional suites overlap");
+    const id = specs.map(({ id }) => id).join("+");
+    const { args, collectArgs, env } = suite(id, files, options);
+    return { id, args, collectArgs, env, specs };
+  });
+}
 
+const fixturePhases = ["setup", "migrations", "seed", "execution", "teardown"];
+
+function fixtureMilliseconds(entry, target) {
+  assert(Array.isArray(entry) && entry.length > 0, "Missing reservation fixture timings");
+  return entry.map((times) => {
+    assert(times !== null && typeof times === "object" && fixturePhases.every((phase) => (
+      Number.isFinite(times[phase]) && times[phase] >= 0
+    )), "Invalid reservation fixture timings");
+    assert.equal(times.target, target, "Unexpected reservation fixture target");
+    return { target, ...Object.fromEntries(fixturePhases.map((phase) => [phase, times[phase]])) };
+  });
+}
+
+function verifyCases(root, spec, collected, observed) {
   const pattern = spec.pattern === undefined ? undefined : new RegExp(spec.pattern, "u");
   const expected = collected.map(({ file, name }) => ({
     file: relative(root, file), name,
@@ -50,20 +81,59 @@ export function verifyFunctionalReceipt(root, spec, collected, report) {
   if (spec.requiredNames !== undefined) {
     const names = new Set(selected.map(({ name }) => name));
     assert(spec.requiredNames.every((name) => names.has(name)), "A required release test was not selected");
-    if (pattern !== undefined) assert.equal(names.size, spec.requiredNames.length, "Release selection changed");
+    if (pattern !== undefined) assert.equal(selected.length, spec.requiredNames.length, "Release selection changed");
   }
-  const observed = report.testResults.flatMap(({ name, assertionResults }) => assertionResults.map(
-    ({ ancestorTitles, title, status }) => ({ file: relative(root, name), name: [...ancestorTitles, title].join(" > "), status }),
-  ));
-  const order = (items) => items.sort((a, b) => a.file.localeCompare(b.file) || a.name.localeCompare(b.name));
+  const order = (a, b) => a.file.localeCompare(b.file) || a.name.localeCompare(b.name);
   assert.equal(new Set(expected.map(({ file, name }) => JSON.stringify([file, name]))).size, expected.length,
     "Duplicate collected release test identity");
-  assert.deepEqual(order(observed), order(expected), "Release test identity or disposition changed");
-  assert.equal(report.numPassedTests, selected.length);
-  assert.equal(report.numPendingTests, expected.length - selected.length);
+  const ordered = observed.sort(order);
+  assert.deepEqual(ordered.map(({ file, name, status }) => ({ file, name, status })), expected.sort(order),
+    "Release test identity or disposition changed");
+  assert(selected.length > 0, `Functional suite ${spec.id} did not select any cases`);
+  return {
+    id: spec.id, passed: selected.length, skipped: expected.length - selected.length,
+    todo: 0, total: expected.length,
+    cases: ordered.map(({ timings, ...testCase }) => ({
+      ...testCase,
+      ...(spec.fixtureTarget !== undefined && testCase.status === "passed"
+        ? { fixtureMilliseconds: fixtureMilliseconds(timings, spec.fixtureTarget) }
+        : {}),
+    })),
+  };
+}
+
+export function verifyFunctionalBatch(root, specs, collected, report) {
+  assert(report.success && report.numPassedTests > 0 && report.numFailedTests === 0
+    && report.numFailedTestSuites === 0 && (report.numRuntimeErrorTestSuites ?? 0) === 0,
+  `Functional suites ${specs.map(({ id }) => id).join(", ")} did not pass`);
+  const files = specs.flatMap(({ files }) => files);
+  const expectedFiles = new Set(files);
+  assert.equal(expectedFiles.size, files.length, "Batched functional suites overlap");
+  assert.deepEqual(new Set(collected.map(({ file }) => relative(root, file))), expectedFiles,
+    "Collected release files differ from the suite specification");
+  assert.deepEqual(report.testResults.map(({ name }) => relative(root, name)).sort(), [...files].sort(),
+    "Reported release files differ from the suite specification");
+  const observed = report.testResults.flatMap(({ name, assertionResults }) => assertionResults.map(
+    ({ ancestorTitles, title, status, duration, meta }) => ({
+      file: relative(root, name), name: [...ancestorTitles, title].join(" > "), status,
+      ...(Number.isFinite(duration) && duration >= 0 ? { durationMilliseconds: duration } : {}),
+      timings: meta?.fixtureMilliseconds,
+    }),
+  ));
+  const proofs = specs.map((spec) => {
+    const suiteFiles = new Set(spec.files);
+    return verifyCases(root, spec, collected.filter(({ file }) => suiteFiles.has(relative(root, file))),
+      observed.filter(({ file }) => suiteFiles.has(file)));
+  });
+  assert.equal(report.numPassedTests, proofs.reduce((sum, { passed }) => sum + passed, 0));
+  assert.equal(report.numPendingTests, proofs.reduce((sum, { skipped }) => sum + skipped, 0));
   assert.equal(report.numTodoTests, 0);
-  assert.equal(report.numTotalTests, expected.length);
-  return observed;
+  assert.equal(report.numTotalTests, collected.length);
+  return proofs;
+}
+
+export function verifyFunctionalReceipt(root, spec, collected, report) {
+  return verifyFunctionalBatch(root, [spec], collected, report)[0].cases;
 }
 
 const liveSeriesCases = [
@@ -115,6 +185,7 @@ export function databaseFunctionalCommands(target) {
   const commands = [
     suite("reservation-engine", integrationFiles("packages/typeorm", ["stage-2-matrix"]), {
       env: { RESERBASE_TEST_DIALECTS: dialect },
+      fixtureTarget: key,
       pattern: `Stage 2 reservation engine matrix: ${key} `,
       requiredNames: reservationEngineCases.map((name) => `Stage 2 reservation engine matrix: ${key} > ${key}: ${name}`),
     }),

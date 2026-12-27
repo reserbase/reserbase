@@ -9,7 +9,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 
 import { createServer } from "vite";
 
-import { verifyFunctionalReceipt } from "./run-stage-6-database-functional.mjs";
+import { planFunctionalBatches, verifyFunctionalBatch } from "./run-stage-6-database-functional.mjs";
 import { assertSQLiteDeploymentDocumentation } from "./sqlite-release-documentation.mjs";
 import { buildVerification } from "./verification-build.mjs";
 import { archiveSource, command, withDatabases } from "./verify-representative-scenarios.mjs";
@@ -124,30 +124,37 @@ async function buildForDatabaseMatrix(phases, implementations) {
 }
 
 async function runFunctionalChecks(specs, environment, scratch, target, observe) {
-  assert(specs.length > 0, "No functional suites were selected");
   const proofs = [];
-  const ids = new Set();
-  for (const spec of specs) {
-    assert(/^[a-z0-9-]+$/u.test(spec.id) && !ids.has(spec.id), "Invalid or duplicate functional suite");
-    ids.add(spec.id);
-    const collectPath = join(scratch, `${target.key}-${spec.id}-collection.json`);
-    const reportPath = join(scratch, `${target.key}-${spec.id}.json`);
+  for (const batch of planFunctionalBatches(specs)) {
+    const collectPath = join(scratch, `${target.key}-${batch.id}-collection.json`);
+    const reportPath = join(scratch, `${target.key}-${batch.id}.json`);
     const startedAt = new Date().toISOString();
-    const env = { ...environment, ...spec.env, NEXT_TELEMETRY_DISABLED: "1" };
-    await observe({ type: "functional-suite", target: target.key, id: spec.id, state: "started", startedAt });
-    await command("pnpm", [...spec.collectArgs, collectPath], env);
-    await command("pnpm", [...spec.args, "--reporter", "default", "--reporter", "json", "--outputFile", reportPath], env);
+    const env = { ...environment, ...batch.env, NEXT_TELEMETRY_DISABLED: "1" };
+    for (const { id } of batch.specs) {
+      await observe({ type: "functional-suite", target: target.key, id, batch: batch.id, state: "started", startedAt });
+    }
+    const collectionStarted = performance.now();
+    await command("pnpm", [...batch.collectArgs, collectPath], env);
+    const executionStarted = performance.now();
+    await command("pnpm", [...batch.args, "--reporter", "default", "--reporter", "json", "--outputFile", reportPath], env);
+    const executionMilliseconds = performance.now() - executionStarted;
     const collected = JSON.parse(await readFile(collectPath, "utf8"));
     const report = JSON.parse(await readFile(reportPath, "utf8"));
-    const cases = verifyFunctionalReceipt(root, spec, collected, report);
-    const proof = {
-      id: spec.id, passed: report.numPassedTests, skipped: report.numPendingTests,
-      todo: report.numTodoTests, total: report.numTotalTests, args: spec.args,
-      cases, ...(spec.pattern === undefined ? {} : { skipReason: "Outside this suite's declared test-name selection." }),
-      completedAt: new Date().toISOString(),
-    };
-    proofs.push(proof);
-    await observe({ type: "functional-suite", target: target.key, state: "passed", startedAt, ...proof });
+    const receipts = verifyFunctionalBatch(root, batch.specs, collected, report);
+    const completedAt = new Date().toISOString();
+    await observe({
+      type: "functional-batch", target: target.key, id: batch.id, startedAt, completedAt,
+      collectionMilliseconds: executionStarted - collectionStarted, executionMilliseconds,
+    });
+    for (const [index, spec] of batch.specs.entries()) {
+      const proof = {
+        ...receipts[index], target: target.key, batch: batch.id, args: spec.args, selectionEnvironment: spec.env,
+        ...(spec.pattern === undefined ? {} : { skipReason: "Outside this suite's declared test-name selection." }),
+        completedAt,
+      };
+      proofs.push(proof);
+      await observe({ type: "functional-suite", state: "passed", startedAt, ...proof });
+    }
   }
   return proofs;
 }
