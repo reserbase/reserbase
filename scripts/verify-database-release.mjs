@@ -12,7 +12,7 @@ import { createServer } from "vite";
 import { planFunctionalBatches, verifyFunctionalBatch } from "./run-stage-6-database-functional.mjs";
 import { assertSQLiteDeploymentDocumentation } from "./sqlite-release-documentation.mjs";
 import { buildVerification } from "./verification-build.mjs";
-import { archiveSource, command, withDatabases } from "./verify-representative-scenarios.mjs";
+import { archiveSource, command, verificationBuildCommand, withDatabases } from "./verify-representative-scenarios.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -119,7 +119,7 @@ async function buildForDatabaseMatrix(phases, implementations) {
   }
   if (phases.includes("functional")) hosts.push("@reserbase/reference-next");
   await buildVerification({
-    root, packages: ["@reserbase/testing", "@reserbase/typeorm"], hosts, run: command,
+    root, packages: ["@reserbase/testing", "@reserbase/typeorm"], hosts, run: verificationBuildCommand,
   });
 }
 

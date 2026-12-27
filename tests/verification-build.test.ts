@@ -5,6 +5,8 @@ import { delimiter, dirname, join, resolve } from "node:path";
 
 import { afterEach, expect, test } from "vitest";
 
+import { verificationBuildCommand } from "../scripts/verify-representative-scenarios.mjs";
+
 const repository = resolve(import.meta.dirname, "..");
 const hosts = [
   "apps/reference-next",
@@ -46,13 +48,16 @@ function fixture() {
   write("record.mjs", `
     import assert from "node:assert/strict";
     import { appendFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-    import { basename, resolve } from "node:path";
+    import { basename, delimiter, resolve } from "node:path";
     const root = import.meta.dirname;
     const name = basename(process.cwd());
     const phase = process.argv[2];
     if (name !== "core") assert(existsSync(resolve(root, "packages/core/dist/index.js")));
     if (name === "shared") assert(existsSync(resolve(root, "packages/testing/dist/index.js")));
     if (phase !== "package") assert(existsSync(resolve(root, "examples/shared/dist/index.js")));
+    if (phase === "next") {
+      assert.equal(resolve(process.env.PATH.split(delimiter)[0]), resolve("node_modules/.bin"));
+    }
     if (phase === "package" || phase === "next") {
       const directory = phase === "package" ? "dist" : ".next";
       mkdirSync(directory, { recursive: true });
@@ -61,7 +66,8 @@ function fixture() {
       }
       if (phase === "next") symlinkSync("server.js", directory + "/external-module");
     }
-    appendFileSync(resolve(root, "commands.log"), phase + ":" + name + "\\n");
+    const command = phase === "next" && process.env.npm_command === "exec" ? "pnpm-exec:next" : phase;
+    appendFileSync(resolve(root, "commands.log"), command + ":" + name + "\\n");
   `);
   for (const path of ["scripts/verification-build.mjs", "scripts/verification-process.mjs"]) {
     if (existsSync(join(repository, path))) {
@@ -117,12 +123,26 @@ test("builds each shared package in dependency order before the seven local Next
   ]);
 }, 40_000);
 
+test("keeps the release environment when launching a host from its own directory", async () => {
+  const cwd = join(repository, "apps", "reference-next");
+  const path = join(cwd, "node_modules", ".bin");
+  await verificationBuildCommand(process.execPath, [
+    "--eval",
+    `const assert = require("node:assert/strict");
+     assert.equal(process.cwd(), process.argv[1]);
+     assert.equal(process.env.PATH, process.argv[2]);
+     assert.equal(process.env.RESERBASE_BUILD_TEST_OVERRIDE, undefined);`,
+    cwd, path,
+  ], { cwd, environment: { PATH: path, RESERBASE_BUILD_TEST_OVERRIDE: "discarded" } });
+});
+
 test("publication builds selected packages afresh even when compatible outputs exist", () => {
   const workspace = fixture();
-  workspace.run(["build:verification"]);
+  const exampleTest = ["--dir", "examples/academy", "test"];
+  workspace.run(exampleTest);
 
   expect(workspace.run(["build:publication"])).toEqual(["package:core", "package:testing"]);
-  expect(workspace.run(["--dir", "examples/academy", "test"])).toEqual(["test:academy"]);
+  expect(workspace.run(exampleTest)).toEqual(["test:academy"]);
 }, 40_000);
 
 test.each([
@@ -138,7 +158,7 @@ test.each([
 test("reuses compatible packages and rebuilds after a dependency changes or loses an output", () => {
   const workspace = fixture();
   const exampleTest = ["--dir", "examples/academy", "test"];
-  workspace.run(["build:verification"]);
+  workspace.run(exampleTest);
 
   expect(workspace.run(exampleTest)).toEqual(["test:academy"]);
   const shimNodePath = [
@@ -157,7 +177,7 @@ test("reuses compatible packages and rebuilds after a dependency changes or lose
 
 test("reuses a compatible reference host and rebuilds it when the fixture build environment differs", () => {
   const workspace = fixture();
-  workspace.run(["build:verification"], { RESERBASE_REFERENCE_FIXTURE_BUILD: "0" });
+  workspace.run(["test:stage-3:reference"], { RESERBASE_REFERENCE_FIXTURE_BUILD: "0" });
 
   expect(workspace.run(["test:stage-3:reference"], { RESERBASE_REFERENCE_FIXTURE_BUILD: "0" }))
     .toEqual(["test:reference-next"]);

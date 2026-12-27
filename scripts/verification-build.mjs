@@ -170,9 +170,9 @@ async function outputDigest(root, project) {
   return fingerprint([records, linkTargets]);
 }
 
-function localCommand(root, command, args) {
+function localCommand(cwd, command, args, environment) {
   return new Promise((resolveCommand, reject) => {
-    const child = spawn(command, args, { cwd: root, stdio: "inherit" });
+    const child = spawn(command, args, { cwd, env: environment, stdio: "inherit" });
     child.once("error", reject);
     child.once("close", (code, signal) => {
       if (code === 0) resolveCommand();
@@ -183,7 +183,7 @@ function localCommand(root, command, args) {
 
 export async function buildVerification({
   root = repositoryRoot, packages = [], hosts = [], dependenciesOf = [], workspaceBuild = false, fresh = false,
-  run = (command, args) => localCommand(root, command, args),
+  run = (command, args, { cwd = root, environment } = {}) => localCommand(cwd, command, args, environment),
 } = {}) {
   root = resolve(root);
   const workspace = await readWorkspace(root);
@@ -280,7 +280,13 @@ export async function buildVerification({
     const input = inputFor(project, hostInputs);
     if (await reusable(project, input)) continue;
     await invalidate(project);
-    await run("pnpm", ["--dir", project.path, "exec", "next", "build"]);
+    const cwd = join(root, project.path);
+    const bin = join(cwd, "node_modules", ".bin");
+    const environment = {
+      ...process.env,
+      PATH: [bin, join(root, "node_modules", ".bin"), process.env.PATH].filter(Boolean).join(delimiter),
+    };
+    await run(join(bin, "next"), ["build"], { cwd, environment });
     await requireStableSources(packageClosure(workspace, [project.name]));
     await save(project, input);
   }

@@ -20,15 +20,20 @@ function output(command, args, env = runEnvironment) {
   }).trim();
 }
 
-export function command(command, args, env = runEnvironment) {
+export function command(command, args, env = runEnvironment, cwd = root) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: root, env, stdio: "inherit" });
+    const child = spawn(command, args, { cwd, env, stdio: "inherit" });
     child.once("error", reject);
     child.once("exit", (code, signal) => {
       if (code === 0) resolve();
       else reject(new Error(`${command} ${args.join(" ")} exited ${code ?? signal}`));
     });
   });
+}
+
+export function verificationBuildCommand(executable, args, { cwd, environment } = {}) {
+  const env = environment?.PATH === undefined ? runEnvironment : { ...runEnvironment, PATH: environment.PATH };
+  return command(executable, args, env, cwd);
 }
 
 export async function archiveSource(snapshot, { checkPath = () => {}, trackedOnly = false } = {}) {
@@ -242,7 +247,7 @@ async function main() {
       await buildVerification({
         root, packages: ["@reserbase/testing"],
         hosts: implementations.map((implementation) => `@reserbase/example-${implementation}`),
-        run: command,
+        run: verificationBuildCommand,
       });
     }
     if (selected.some(({ surface }) => surface === "browser")) {
