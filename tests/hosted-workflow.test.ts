@@ -52,7 +52,9 @@ exit "$COMMAND_STATUS"
 describe("hosted release job environment", () => {
   it.each([
     { mode: "prepare", dockerRequired: false, preparedArchives: false },
-    { mode: "runtime", dockerRequired: true, preparedArchives: true },
+    { mode: "runtime-current", dockerRequired: true, preparedArchives: true },
+    { mode: "runtime-minimum", dockerRequired: true, preparedArchives: true },
+    { mode: "database-prefix", dockerRequired: true, preparedArchives: true },
     { mode: "benchmark", dockerRequired: true, preparedArchives: false },
     { mode: "aggregate", dockerRequired: false, preparedArchives: false },
   ])("runs $mode with private paths and only its required tool checks", ({ mode, dockerRequired, preparedArchives }) => {
@@ -71,11 +73,18 @@ describe("hosted release job environment", () => {
     expect(result.stdout.trim().split("\n").slice(-expectedCommand.length)).toEqual(expectedCommand);
   });
 
-  it("requires cgroup v2 before starting runtime verification", () => {
-    const { result, docker } = runHostedJob("runtime", { cgroup: "1" });
+  it.each(["runtime-current", "runtime-minimum", "database-main", "database-prefix"])("requires cgroup v2 before starting %s", (mode) => {
+    const { result, docker } = runHostedJob(mode, { cgroup: "1" });
     expect(result.status).toBe(1);
     expect(result.stdout).not.toContain("scripts/hosted-release.mjs");
     expect(docker).toBe("compose version\ninfo --format {{.CgroupVersion}}");
+  });
+
+  it.each(["runtime", "database"])("rejects the retired hosted partition %s", (mode) => {
+    const { result, docker } = runHostedJob(mode);
+    expect(result.status).toBe(2);
+    expect(result.stdout).not.toContain("scripts/hosted-release.mjs");
+    expect(docker).toBe("");
   });
 
   it("preserves a nonzero verification exit", () => {

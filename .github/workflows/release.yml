@@ -75,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [runtime, database, applications, benchmark]
+        partition: [runtime-current, runtime-minimum, database-main, database-prefix, applications, benchmark]
     steps:
       - name: Check out the candidate and its history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,7 +92,7 @@ jobs:
         uses: ./.github/actions/release-directory
 
       - name: Download prepared archives and receipt
-        if: ${{ matrix.partition == 'runtime' || matrix.partition == 'database' }}
+        if: ${{ startsWith(matrix.partition, 'runtime-') || startsWith(matrix.partition, 'database-') }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: prepare
@@ -153,35 +153,12 @@ jobs:
       - id: storage
         uses: ./.github/actions/release-directory
 
-      - name: Download prepare receipt and archives
+      - name: Download prepared archives and partition receipts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: prepare
-          path: ${{ steps.storage.outputs.path }}/input/prepare
-
-      - name: Download runtime receipt
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: runtime
-          path: ${{ steps.storage.outputs.path }}/input/runtime
-
-      - name: Download database receipt
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: database
-          path: ${{ steps.storage.outputs.path }}/input/database
-
-      - name: Download applications receipt
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: applications
-          path: ${{ steps.storage.outputs.path }}/input/applications
-
-      - name: Download benchmark receipt
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: benchmark
-          path: ${{ steps.storage.outputs.path }}/input/benchmark
+          pattern: '{prepare,runtime-current,runtime-minimum,database-main,database-prefix,applications,benchmark}'
+          path: ${{ steps.storage.outputs.path }}/input
+          merge-multiple: false
 
       - name: Verify the release receipts
         shell: bash

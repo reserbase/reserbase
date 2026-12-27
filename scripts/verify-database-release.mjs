@@ -12,6 +12,7 @@ import { createServer } from "vite";
 import { planFunctionalBatches, verifyFunctionalBatch } from "./run-stage-6-database-functional.mjs";
 import { assertSQLiteDeploymentDocumentation } from "./sqlite-release-documentation.mjs";
 import { buildVerification } from "./verification-build.mjs";
+import { runRuntimeVerification, selectRuntimeVerification } from "./verify-database-runtime.mjs";
 import { archiveSource, command, verificationBuildCommand, withDatabases } from "./verify-representative-scenarios.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -111,16 +112,20 @@ async function historicalCoverage(path, tree, source, validate) {
   };
 }
 
-async function buildForDatabaseMatrix(phases, implementations) {
-  if (!phases.some((phase) => phase !== "runtime")) return;
+function databaseBuildPlan(phases, targets, implementations) {
+  if (!phases.some((phase) => phase !== "runtime")) return null;
   const hosts = [];
   if (phases.some((phase) => phase === "functional" || phase === "contention")) {
     for (const implementation of implementations) hosts.push(`@reserbase/example-${implementation}`);
   }
-  if (phases.includes("functional")) hosts.push("@reserbase/reference-next");
-  await buildVerification({
-    root, packages: ["@reserbase/testing", "@reserbase/typeorm"], hosts, run: verificationBuildCommand,
-  });
+  const dependenciesOf = [];
+  if (phases.includes("functional")) {
+    // The production reference host tests are in the SQLite suite. The live
+    // dialect suites import the reference app's workspace dependencies.
+    if (targets.some(({ dialect }) => dialect === "sqlite")) hosts.push("@reserbase/reference-next");
+    else dependenciesOf.push("@reserbase/reference-next");
+  }
+  return { packages: ["@reserbase/testing", "@reserbase/typeorm"], hosts, dependenciesOf };
 }
 
 async function runFunctionalChecks(specs, environment, scratch, target, observe) {
@@ -179,6 +184,7 @@ async function main() {
     options: {
       phase: { type: "string", multiple: true },
       target: { type: "string", multiple: true },
+      runtime: { type: "string", multiple: true },
       "skip-build": { type: "boolean" },
       plan: { type: "boolean" },
       output: { type: "string" },
@@ -187,6 +193,17 @@ async function main() {
       "representative-commit": { type: "string" },
     },
   });
+  const includesRuntime = values.phase === undefined || values.phase.includes("runtime");
+  const fullMatrix = values.phase === undefined && values.target === undefined;
+  const buildSkipped = values["skip-build"] ?? false;
+  assert(values.runtime === undefined || values.runtime.length === 1, "Select one runtime");
+  const runtime = values.runtime?.[0];
+  assert(runtime === undefined || (values.phase?.length === 1 && includesRuntime),
+    "A runtime selector requires the runtime phase alone");
+  assert(values["packed-archives"] === undefined || includesRuntime, "Packed archives require the runtime phase");
+  assert(!buildSkipped || !fullMatrix, "A full database release must build its source");
+  assert(!includesRuntime || values.target === undefined, "Runtime verification requires all engines");
+  const runtimes = includesRuntime ? selectRuntimeVerification(runtime, values["packed-archives"]) : [];
   const loader = await createServer({ root, configFile: false, server: { middlewareMode: true, watch: null, hmr: false, ws: false }, logLevel: "error" });
   const scratch = await mkdtemp(join(tmpdir(), "reserbase-database-matrix-"));
   try {
@@ -203,17 +220,19 @@ async function main() {
     };
     const phases = select(RELEASE_DATABASE_PHASES, values.phase, (value) => value);
     const targets = select(RELEASE_DATABASE_TARGETS, values.target, (value) => value.key);
-    const fullMatrix = values.phase === undefined && values.target === undefined;
-    assert(values["packed-archives"] === undefined || phases.includes("runtime"), "Packed archives require the runtime phase");
-    assert(!values["skip-build"] || !fullMatrix, "A full database release must build its source");
-    assert(!phases.includes("runtime") || values.target === undefined, "Runtime verification requires all engines");
+    const build = buildSkipped ? null : databaseBuildPlan(phases, targets, scenarioManifest.RELEASE_IMPLEMENTATIONS);
     const sourceDirectory = join(scratch, "source");
-    const source = await archiveSource(!values.plan && phases.includes("runtime") ? sourceDirectory : undefined);
+    const historicalRequested = values["representative-receipt"] !== undefined || values["representative-commit"] !== undefined;
+    const source = !values.plan || historicalRequested
+      ? await archiveSource(!values.plan && includesRuntime ? sourceDirectory : undefined)
+      : undefined;
     const historical = await historicalCoverage(values["representative-receipt"], values["representative-commit"],
       source, validateHistoricalRepresentativeReceipt);
     const useHistoricalCoverage = historical?.equivalentApplicationSource === true;
     if (values.plan) {
-      process.stdout.write(JSON.stringify({ phases, targets, fullMatrix, historical, useHistoricalCoverage }, null, 2) + "\n");
+      process.stdout.write(JSON.stringify({
+        phases, targets, runtimes, fullMatrix, build, buildSkipped, historical, useHistoricalCoverage,
+      }, null, 2) + "\n");
       return;
     }
     const evidence = values.output ?? join(await mkdtemp(join(tmpdir(), "reserbase-database-evidence-")), "database-release.jsonl");
@@ -221,10 +240,10 @@ async function main() {
     const write = (record) => appendFile(evidence, JSON.stringify(record) + "\n");
     await write({ type: "manifest", ...source, startedAt: new Date().toISOString(), fullMatrix,
       runtime: process.version, abi: process.versions.modules, platform: process.platform, architecture: process.arch,
-      pnpm: output("pnpm", ["--version"]).trim(), targets, phases, useHistoricalCoverage });
+      pnpm: output("pnpm", ["--version"]).trim(), targets, phases, runtimes, buildSkipped, useHistoricalCoverage });
     if (historical !== undefined) await write(historical);
     process.stdout.write(`Database release evidence: ${evidence}\n`);
-    if (!values["skip-build"]) await buildForDatabaseMatrix(phases, scenarioManifest.RELEASE_IMPLEMENTATIONS);
+    if (build !== null) await buildVerification({ root, ...build, run: verificationBuildCommand });
     abort.signal.throwIfAborted();
 
     const architecture = phases.includes("migration") ? await import("../packages/typeorm/dist/index.js") : undefined;
@@ -234,7 +253,6 @@ async function main() {
       ? await import("./run-stage-6-database-functional.mjs") : undefined;
     const representative = phases.includes("functional") || phases.includes("contention")
       ? await loader.ssrLoadModule("/packages/testing/src/release/database-contention.ts") : undefined;
-    const runtime = phases.includes("runtime") ? await import("./verify-database-runtime.mjs") : undefined;
 
     const dialects = [...new Set(targets.map(({ dialect }) => dialect))];
     const executed = await withDatabases(dialects, (resource) => write({ type: "resource", ...resource }), async (database) => {
@@ -295,8 +313,8 @@ finally { db.close(); }`, join(root, "examples", "meeting-room", "package.json")
           const rows = await representative.runDatabaseContention(target, options);
           return { representativeRows: rows.length, maxApplicationProcesses: target.dialect === "sqlite" ? 1 : 2 };
         },
-        runtime: () => runtime.runRuntimeVerification({
-          ...database, root, sourceDirectory, source, signal: abort.signal,
+        runtime: () => runRuntimeVerification({
+          ...database, root, sourceDirectory, source, signal: abort.signal, runtime,
           packedArchives: values["packed-archives"] === undefined ? undefined : resolve(values["packed-archives"]),
           observe: (receipt) => write({ ...receipt, type: "runtime" }),
         }),

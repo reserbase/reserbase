@@ -27,14 +27,36 @@ For a GitHub release, tag the verified commit, attach the twelve verified archiv
 
 Jobs run only when the repository is public. They use standard Ubuntu 24.04 runners with read-only repository access.
 
-- [CI](.github/workflows/ci.yml) checks public documentation, links and the README image when all changed paths appear in the [documentation list](scripts/ci-scope.mjs). Other changes and uncertain comparisons run workspace builds, type checks, unit tests and package boundary checks. Full runs on pushes to `main` also test PostgreSQL, MySQL and SQLite.
+- [CI](.github/workflows/ci.yml) selects checks for pushes and pull requests to `main`. Weekly and manual runs cover the full workspace, example tests and database integration.
 - [Dependency audits](.github/workflows/security.yml) check production dependencies and the full workspace weekly, on demand, and when dependency inputs change in a push or pull request to `main`.
 - [Release verification](.github/workflows/release.yml) runs in `full` mode on demand and when a tag matching `v*` is pushed.
-- The standalone [reference benchmark](.github/workflows/benchmark.yml) runs on demand.
+- The standalone [reference benchmark](.github/workflows/benchmark.yml) runs weekly and on demand.
+
+### Routine CI
+
+The [change classifier](scripts/ci-scope.mjs) checks both sides of a rename. For pull requests it checks the proposed changes and the merge result. Documentation-only changes check public content, links and README images without installing the workspace.
+
+Code changes retain type checks, package boundaries and product unit tests. The [CI runner](scripts/run-ci.mjs) narrows the build and test selection for known paths.
+
+| Change | Checks |
+| --- | --- |
+| Selected files in individual examples | Build the workspace packages and affected Next.js hosts. Run the affected example tests. Omit unrelated build, process and reference verification tests. |
+| SDK source or unit tests only | Build all hosts and check the generated SDK. Omit build and process verification tests. |
+| Other recognized package source | Build all hosts. Omit build and process verification tests. Keep database integration on pushes to `main`. |
+| Tooling, shared configuration, unrecognized inputs or an uncertain comparison | Build all hosts and run all unit tests. Keep database integration on pushes to `main`. |
+
+Run CI manually for the full routine suite. Release verification runs independently of the change classifier.
 
 ### Release verification modes
 
-`full` checks the public source and packs the twelve archives once. Four independent jobs verify the runtimes, database matrix, applications and reference benchmarks. The application job checks the delivery browser flows first. The runtime and database jobs check the downloaded package set against the preparation receipt. The final job requires successful jobs and matching evidence for all 17 checks.
+`full` checks the public source and packs the twelve archives once. Six jobs can then run independently.
+
+- `runtime-current` and `runtime-minimum` each verify a clean source snapshot against all database engines. The minimum runtime also installs the prepared archives in a downstream host.
+- `database-main` covers PostgreSQL schemas, MySQL databases and SQLite prefixes. `database-prefix` covers MySQL table prefixes. Both run migrations, functional scenarios and contention checks.
+- `applications` checks the delivery browser flows first, then verifies the SDK, examples, Lambda, authentication, CalDAV and delivery integrations.
+- `benchmark` runs the reference workloads in isolation.
+
+The runtime and database jobs verify the downloaded archives against the preparation receipt. The final job requires both runtimes, all four database targets and matching evidence for all 17 checks.
 
 On failure, inspect the step, phase and case identifier in the job log. Rerun failed jobs within the same workflow run to retain successful results. Start a full run if the prepared archives or receipts have expired, or if the source has changed.
 

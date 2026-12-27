@@ -34,13 +34,24 @@ const packages = {
 
 const claims: Record<string, unknown> = {
   "package-contents": packages,
-  "runtime-verification": {
-    sha256: digest("runtime ledger"),
-    versions: ["v24.11.0 linux x64 ABI 137 SQLite 3.53.1", "v22.24.0 linux x64 ABI 127 SQLite 3.53.1"],
+  "runtime-current": {
+    sha256: digest("current runtime ledger"), runtime: "current", version: "v24.11.0 linux x64 ABI 137 SQLite 3.53.1",
   },
-  "database-verification": {
-    sha256: digest("database ledger"), gates: 12, sqliteMigrations: 26, representative: 400,
-    surfaces: { headless: 124, browser: 23, protocol: 15, contention: 238 },
+  "runtime-minimum": {
+    sha256: digest("minimum runtime ledger"), runtime: "minimum", version: "v22.24.0 linux x64 ABI 127 SQLite 3.53.1",
+    packedConsumerSha256: digest(encode({
+      archives: packages.archives.map(({ filename, sha256 }) => [filename, sha256]),
+      consumer: [26, 0, true, true],
+    })),
+  },
+  "database-main": {
+    sha256: digest("main database ledger"), gates: 9, sqliteMigrations: 26, representative: 273,
+    targets: ["postgres-schema", "mysql-database", "sqlite-prefix"],
+    surfaces: { headless: 79, browser: 23, protocol: 10, contention: 161 },
+  },
+  "database-prefix": {
+    sha256: digest("prefix database ledger"), gates: 3, representative: 127,
+    targets: ["mysql-prefix"], surfaces: { headless: 45, browser: 0, protocol: 5, contention: 77 },
   },
   "lambda-artifact": { sha256: digest("lambda"), files: 29 },
   "lambda-invocation": { sha256: digest("lambda"), files: 29 },
@@ -49,8 +60,10 @@ const claims: Record<string, unknown> = {
 
 const jobSteps = {
   prepare: obligations.slice(0, 2),
-  runtime: ["runtime-verification"],
-  database: ["database-verification"],
+  "runtime-current": ["runtime-verification"],
+  "runtime-minimum": ["runtime-verification"],
+  "database-main": ["database-verification"],
+  "database-prefix": ["database-verification"],
   applications: ["delivery-browser", ...obligations.slice(4, 13), "delivery-postgres", "delivery-mysql"],
   benchmark: ["reference-benchmarks"],
 };
@@ -58,12 +71,12 @@ type Job = keyof typeof jobSteps;
 
 function receipt(job: Job, preparationSha256?: string) {
   return {
-    schema: 1, ...context, runAttempt: job === "runtime" ? 2 : 1, job, state: "passed",
+    schema: 2, ...context, runAttempt: job === "runtime-current" ? 2 : 1, job, state: "passed",
     ...(preparationSha256 === undefined ? {} : { preparationSha256 }),
     steps: jobSteps[job].map((id) => ({
       id,
       ...(id === "public-contents" ? {} : { logSha256: digest(`${id}.log`), stdoutSha256: digest(`${id}.stdout`) }),
-      ...(claims[id] === undefined ? {} : { proof: claims[id] }),
+      ...((claims[job] ?? claims[id]) === undefined ? {} : { proof: claims[job] ?? claims[id] }),
     })),
   };
 }
@@ -72,7 +85,7 @@ let input: string;
 let preparationSha256: string;
 
 async function writeReceipt(job: Job, update: Record<string, unknown> = {}) {
-  const content = encode({ ...receipt(job, job === "runtime" || job === "database" ? preparationSha256 : undefined), ...update });
+  const content = encode({ ...receipt(job, /^(runtime|database)-/u.test(job) ? preparationSha256 : undefined), ...update });
   await writeFile(join(input, job, "receipt.json"), content);
   return digest(content);
 }
@@ -85,7 +98,7 @@ beforeEach(async () => {
     await writeFile(join(input, "prepare", "packages", archive.filename), packageIds[index]);
   }
   preparationSha256 = await writeReceipt("prepare");
-  for (const job of ["runtime", "database", "applications", "benchmark"] as const) await writeReceipt(job);
+  for (const job of (Object.keys(jobSteps) as Job[]).filter((name) => name !== "prepare")) await writeReceipt(job);
 });
 
 afterEach(async () => rm(input, { recursive: true, force: true }));
@@ -96,19 +109,32 @@ test("hosted execution prioritizes delivery while preserving the explicit applic
   expect(() => hostedReleaseSteps("lambda-invocation", input)).toThrow(/hosted release job/i);
 });
 
+test.each([
+  ["runtime-current", ["--runtime", "current"]],
+  ["runtime-minimum", ["--runtime", "minimum"]],
+  ["database-main", ["--target", "postgres-schema", "--target", "mysql-database", "--target", "sqlite-prefix"]],
+  ["database-prefix", ["--target", "mysql-prefix"]],
+] as const)("uses only the fixed selector for %s", (job, expected) => {
+  const [{ invocation }] = hostedReleaseSteps(job, input);
+  const selected = invocation[1].findIndex((arg: string) => arg === "--runtime" || arg === "--target");
+  expect(invocation[1].slice(selected)).toEqual(expected);
+});
+
 test("aggregates compatible same-run retry receipts in local release order", async () => {
   const result = await aggregateHostedReceipts(input, context);
   expect(result).toMatchObject({ ...context, state: "passed", executed: obligations });
   expect(result.receipts.prepare).toBe(preparationSha256);
 });
 
-test("requires every release job", async () => {
-  await rm(join(input, "benchmark"), { recursive: true });
-  await expect(aggregateHostedReceipts(input, context)).rejects.toThrow();
-});
+test.each(["runtime-current", "runtime-minimum", "database-main", "database-prefix", "benchmark"])(
+  "requires the %s release job", async (job) => {
+    await rm(join(input, job), { recursive: true });
+    await expect(aggregateHostedReceipts(input, context)).rejects.toThrow();
+  },
+);
 
 test("rejects a cancelled job receipt", async () => {
-  await writeReceipt("runtime", { state: "cancelled" });
+  await writeReceipt("runtime-current", { state: "cancelled" });
   await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/complete successfully/i);
 });
 
@@ -125,36 +151,72 @@ test.each([
   ["commit", "b".repeat(40)], ["digest", digest("different source")],
   ["lockfileSha256", digest("different lockfile")], ["planSha256", digest("different plan")],
 ])("rejects a mixed candidate %s", async (field, value) => {
-  await writeReceipt("runtime", { candidate: { ...context.candidate, [field]: value } });
+  await writeReceipt("runtime-current", { candidate: { ...context.candidate, [field]: value } });
   await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/candidate/i);
 });
 
 test.each([{ runId: "3000" }, { runAttempt: 3 }])("rejects a receipt from an incompatible run or attempt", async (update) => {
-  await writeReceipt("runtime", update);
+  await writeReceipt("runtime-current", update);
   await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/run/i);
 });
 
 test.each([
-  ["v24.12.0 linux x64 ABI 137 SQLite 3.53.1", "v22.24.0 linux x64 ABI 127 SQLite 3.53.1"],
-  ["v24.11.0 linux x64 ABI 137 SQLite 3.53.1", "v22.24.1 linux x64 ABI 127 SQLite 3.53.1"],
-  ["v24.11.0 linux x64 ABI 137 SQLite 3.53.1", "v22.24.0 linux x64 ABI 128 SQLite 3.53.1"],
-])("rejects invalid runtime version evidence for %s and %s", async (current, minimum) => {
-  const [step] = receipt("runtime", preparationSha256).steps;
-  await writeReceipt("runtime", { steps: [{ ...step, proof: {
-    sha256: digest("runtime ledger"), versions: [current, minimum],
+  ["runtime-current", "v24.12.0 linux x64 ABI 137 SQLite 3.53.1"],
+  ["runtime-minimum", "v22.24.1 linux x64 ABI 127 SQLite 3.53.1"],
+  ["runtime-minimum", "v22.24.0 linux x64 ABI 128 SQLite 3.53.1"],
+] as const)("rejects invalid runtime version evidence for %s at %s", async (job, version) => {
+  const [step] = receipt(job, preparationSha256).steps;
+  await writeReceipt(job, { steps: [{ ...step, proof: { ...claims[job] as object, version } }] });
+  await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/runtime version/i);
+});
+
+test("rejects the current runtime proof in the minimum partition", async () => {
+  const [step] = receipt("runtime-minimum", preparationSha256).steps;
+  await writeReceipt("runtime-minimum", { steps: [{ ...step, proof: {
+    ...claims["runtime-minimum"] as object, ...claims["runtime-current"] as object,
   } }] });
   await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/runtime version/i);
 });
 
+test("rejects minimum consumer evidence from another archive set even with the same prepare link", async () => {
+  const [step] = receipt("runtime-minimum", preparationSha256).steps;
+  await writeReceipt("runtime-minimum", { steps: [{ ...step, proof: {
+    ...claims["runtime-minimum"] as object, packedConsumerSha256: digest("different archive set"),
+  } }] });
+  await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/packed consumer/i);
+});
+
+test("rejects identical database partition receipts under different job names", async () => {
+  const [step] = receipt("database-main", preparationSha256).steps;
+  await writeReceipt("database-prefix", { steps: [step] });
+  await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/database coverage/i);
+});
+
+test("rejects a reused database ledger digest even when both target lists are present", async () => {
+  const [step] = receipt("database-prefix", preparationSha256).steps;
+  await writeReceipt("database-prefix", { steps: [{ ...step, proof: {
+    ...claims["database-prefix"] as object, sha256: digest("main database ledger"),
+  } }] });
+  await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/same ledger/i);
+});
+
+test("rejects database coverage with the right job and incorrect surface counts", async () => {
+  const [step] = receipt("database-prefix", preparationSha256).steps;
+  await writeReceipt("database-prefix", { steps: [{ ...step, proof: {
+    ...claims["database-prefix"] as object, surfaces: { headless: 44, browser: 1, protocol: 5, contention: 77 },
+  } }] });
+  await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/database coverage/i);
+});
+
 test("rejects toolchain drift even when the candidate SHA matches", async () => {
   const candidate = { ...context.candidate, toolchain: { ...context.candidate.toolchain, pnpm: "11.29.2" } };
-  await writeReceipt("database", { candidate });
+  await writeReceipt("database-main", { candidate });
   await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/candidate/i);
 });
 
 test("rejects ambiguous JSON with duplicate fields", async () => {
-  const json = encode(receipt("runtime", preparationSha256));
-  await writeFile(join(input, "runtime", "receipt.json"), json.replace('{"schema":1', '{"schema":2,"schema":1'));
+  const json = encode(receipt("runtime-current", preparationSha256));
+  await writeFile(join(input, "runtime-current", "receipt.json"), json.replace('{"schema":2', '{"schema":1,"schema":2'));
   await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/canonical/i);
 });
 

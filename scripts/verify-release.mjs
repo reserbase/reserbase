@@ -20,8 +20,16 @@ const expectedCoverage = [
   "0", "1", "2", "2.1", "3", "4", "4.1", "4.2", "5", "5.1", "5.2", "6",
 ];
 const requiredProofs = releaseStepIds;
-const targets = ["postgres-schema", "mysql-database", "mysql-prefix", "sqlite-prefix"];
-const databaseResults = [137, 9, 127, 127];
+const databaseTargets = {
+  "postgres-schema": { dialect: "postgres", namespaceStrategy: "schema", cases: [32, 23, 5, 77] },
+  "mysql-database": { dialect: "mysql", namespaceStrategy: "database", cases: [2, 0, 0, 7] },
+  "mysql-prefix": { dialect: "mysql", namespaceStrategy: "prefix", cases: [45, 0, 5, 77] },
+  "sqlite-prefix": { dialect: "sqlite", namespaceStrategy: "prefix", cases: [45, 0, 5, 77] },
+};
+export const releaseTargetKeys = Object.freeze(Object.keys(databaseTargets));
+const databasePhases = ["migration", "functional", "contention"];
+const databaseSurfaces = ["headless", "browser", "protocol", "contention"];
+const runtimeVariants = ["current", "minimum"];
 const packageNames = ["admin", "auth", "caldav", "cli", "core", "next", "notifications",
   "payments", "sdk", "server", "testing", "typeorm"];
 const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -194,7 +202,16 @@ async function settleDeliveryResources(project, stdout) {
   return { closedPorts: ports, fallback: repair };
 }
 
-async function ledger(output, name, source, expected) {
+export function databaseCoverage(targets) {
+  const totals = databaseSurfaces.map((_, index) => targets.reduce((sum, target) => sum + databaseTargets[target].cases[index], 0));
+  return {
+    gates: databasePhases.length * targets.length,
+    representative: totals.reduce((sum, count) => sum + count, 0),
+    surfaces: Object.fromEntries(databaseSurfaces.map((surface, index) => [surface, totals[index]])),
+  };
+}
+
+async function ledger(output, name, source, { phases, targets, runtimes, scoped = false }) {
   const content = await readFile(join(output, name), "utf8");
   const records = content.trim().split("\n").map(JSON.parse);
   const first = records[0];
@@ -203,60 +220,112 @@ async function ledger(output, name, source, expected) {
   for (const boundary of [first, last]) {
     assert(boundary.commit === source.commit && boundary.digest === source.digest, `Wrong source for ${name}`);
   }
-  assert(first.useHistoricalCoverage === false && !records.some((record) => record.state === "failed"),
-    `Expected fresh successful evidence in ${name}`);
-  requireEvidenceKeys(expected, last.executed);
-  assert(records.some((record) => record.type === "resource" && record.state === "removed"
-    && record.closedPorts?.length === 2), `Database teardown unverified in ${name}`);
-  const containers = records.filter((record) => record.type === "resource" && record.id);
-  requireEvidenceKeys(["false 402653184", "false 536870912"], containers.map(({ state }) => state).sort());
+  assert(first.useHistoricalCoverage === false && !records.some(({ state, type }) =>
+    state === "failed" || type === "historical-representative") && (!scoped || first.buildSkipped === false),
+  `Expected fresh successful evidence in ${name}`);
+  const expectedTargets = targets.map((key) => {
+    const { dialect, namespaceStrategy } = databaseTargets[key];
+    return { key, dialect, namespaceStrategy };
+  });
+  assert.deepEqual(first.targets, expectedTargets, `Database target evidence differs in ${name}`);
+  assert.deepEqual(first.phases, phases, `Database phase evidence differs in ${name}`);
+  if (scoped || first.runtimes !== undefined) assert.deepEqual(first.runtimes, runtimes, `Runtime selection evidence differs in ${name}`);
+  const required = phases.flatMap((phase) => phase === "runtime" ? ["runtime"] : targets.map((target) => `${phase}/${target}`));
+  requireEvidenceKeys(required, last.executed);
+  const gates = records.filter(({ type }) => type === "gate");
+  requireEvidenceKeys(required.flatMap((key) => [`started/${key}`, `passed/${key}`]),
+    gates.map(({ state, phase, target }) => target === undefined ? `${state}/${phase}` : `${state}/${phase}/${target}`));
+  const services = [...new Set(expectedTargets.map(({ dialect }) => dialect))].filter((dialect) => dialect !== "sqlite");
+  const resources = records.filter(({ type }) => type === "resource");
+  const starting = resources.filter(({ state }) => state === "starting");
+  const ready = resources.filter(({ state }) => state === "ready");
+  const removed = resources.filter(({ state }) => state === "removed");
+  const project = starting[0]?.project;
+  assert(starting.length === 1 && /^reserbase-release-[0-9a-f]{16}$/u.test(project)
+    && removed.length === 1 && removed[0].project === project
+    && ready.length === services.length && ready.every((row, index) => row.service === services[index]
+      && row.project === project && Number.isSafeInteger(row.port) && row.port > 0 && row.port <= 65_535)
+    && new Set(ready.map(({ port }) => port)).size === ready.length
+    && removed[0].closedPorts?.length === ready.length && ready.every(({ port }, index) => removed[0].closedPorts[index] === port),
+  `Database teardown unverified in ${name}`);
+  requireEvidenceKeys(services, starting[0].services ?? []);
+  const containers = resources.filter(({ id }) => id !== undefined);
+  requireEvidenceKeys(services.map((service) => service === "postgres" ? "false 402653184" : "false 536870912").sort(),
+    containers.map(({ state }) => state).sort());
+  assert(containers.every((row) => row.project === project && typeof row.id === "string" && row.id.length > 0)
+    && new Set(containers.map(({ id }) => id)).size === containers.length, `Database fixture ownership differs in ${name}`);
+  const sqlite = resources.filter(({ service }) => service === "sqlite");
+  assert(sqlite.length === Number(targets.includes("sqlite-prefix"))
+    && sqlite.every(({ version }) => /^\d+\.\d+\.\d+$/u.test(version)), `SQLite probe evidence differs in ${name}`);
   return { records, sha256: createHash("sha256").update(content).digest("hex") };
 }
 
-async function runtimeProof(output, source, packages) {
-  const { records, sha256 } = await ledger(output, "runtime.jsonl", source, ["runtime"]);
-  const reports = records.filter((row) => row.type === "runtime" && row.state === "finished");
-  requireEvidenceKeys(["current", "minimum"], reports.map(({ runtime }) => runtime));
-  assert(reports.every((row) => row.exitCode === 0 && row.cleanupDiagnostics?.length === 0
+export async function runtimeProof(output, source, packages, selectedRuntime) {
+  const runtimes = selectedRuntime === undefined ? runtimeVariants : [selectedRuntime];
+  const { records, sha256 } = await ledger(output, "runtime.jsonl", source,
+    { phases: ["runtime"], targets: releaseTargetKeys, runtimes, scoped: selectedRuntime !== undefined });
+  const runtimeRows = records.filter(({ type }) => type === "runtime");
+  requireEvidenceKeys(runtimes.flatMap((runtime) => [
+    `${runtime}/starting`, `${runtime}/finished`, ...(runtime === "minimum" ? ["minimum/container", "minimum/removed"] : []),
+  ]), runtimeRows.map(({ runtime, state }) => `${runtime}/${state}`));
+  const reports = runtimeRows.filter(({ state }) => state === "finished");
+  assert(reports.every((row) => row.exitCode === 0 && row.signal === null && row.cleanupDiagnostics?.length === 0
     && row.files && row.tests && row.source?.commit === source.commit && row.source.digest === source.digest), "Runtime evidence is incomplete");
-  assert(reports[0].version?.startsWith(process.version + " ") && /^v22\.24\.0 linux \S+ ABI 127 SQLite /u.test(reports[1].version),
-    "Runtime/version evidence is incomplete");
-  const min = records.find((row) => row.type === "runtime" && row.state === "container");
-  assert(min?.exitCode === 0 && min.memory === 1152 * 1024 ** 2 && min.oomKilled === false
-    && records.some((row) => row.type === "runtime" && row.runtime === "minimum" && row.state === "removed"),
-  "Minimum runtime did not complete its owned container lifecycle");
-  const packedConsumer = reports[1].packedConsumer;
-  assert.equal(packedConsumer?.runtime, "v22.24.0", "Missing minimum-runtime packed consumer");
-  assert.deepEqual(packedConsumer.archives, packages.archives.map(({ filename, sha256 }) => ({ filename, sha256 })));
-  assert.deepEqual(packedConsumer.consumer, packages.consumer, "Minimum-runtime packed consumer verification differs");
-  return { sha256, runtimes: reports.map(({ runtime, version, files, tests }) => ({ runtime, version, files, tests })), packedConsumer };
+  const current = reports.find(({ runtime }) => runtime === "current");
+  if (current !== undefined) {
+    const prefix = `${process.version} ${process.platform} ${process.arch} ABI ${process.versions.modules} SQLite `;
+    assert(current.version?.startsWith(prefix) && /^\d+\.\d+\.\d+$/u.test(current.version.slice(prefix.length))
+      && current.packedConsumer === undefined, "Current runtime/version evidence is incomplete");
+  }
+  const minimum = reports.find(({ runtime }) => runtime === "minimum");
+  const packedConsumer = minimum?.packedConsumer;
+  if (minimum !== undefined) {
+    assert(/^v22\.24\.0 linux \S+ ABI 127 SQLite \d+\.\d+\.\d+$/u.test(minimum.version), "Minimum runtime/version evidence is incomplete");
+    const min = runtimeRows.find(({ state }) => state === "container");
+    assert(min?.exitCode === 0 && min.memory === 1152 * 1024 ** 2 && min.oomKilled === false,
+      "Minimum runtime did not complete its owned container lifecycle");
+    assert.equal(packedConsumer?.runtime, "v22.24.0", "Missing minimum-runtime packed consumer");
+    assert.deepEqual(packedConsumer.archives, packages.archives.map(({ filename, sha256 }) => ({ filename, sha256 })));
+    assert.deepEqual(packedConsumer.consumer, packages.consumer, "Minimum-runtime packed consumer verification differs");
+  }
+  return { sha256, runtimes: reports.map(({ runtime, version, files, tests }) => ({ runtime, version, files, tests })),
+    ...(packedConsumer === undefined ? {} : { packedConsumer }) };
 }
 
-async function databaseProof(output, source, packages) {
-  const required = ["migration", "functional", "contention"].flatMap((phase) => targets.map((target) => `${phase}/${target}`));
-  const { records, sha256 } = await ledger(output, "database.jsonl", source, required);
-  const migration = records.find(({ type, state, phase, target }) =>
-    type === "gate" && state === "passed" && phase === "migration" && target === "sqlite-prefix");
-  assert.equal(migration?.proof?.applied?.length, packages.consumer.migrations,
-    "Packed SQLite migrations differ from the verified database catalog");
-  for (const target of targets.filter((target) => target !== "sqlite-prefix")) {
-    const migrated = records.find((row) => row.type === "gate" && row.state === "passed"
+export async function databaseProof(output, source, packages, selectedTargets) {
+  const targets = selectedTargets ?? releaseTargetKeys;
+  const { records, sha256 } = await ledger(output, "database.jsonl", source,
+    { phases: databasePhases, targets, runtimes: [], scoped: selectedTargets !== undefined });
+  for (const target of targets) {
+    const migration = records.find((row) => row.type === "gate" && row.state === "passed"
       && row.phase === "migration" && row.target === target);
-    assert.equal(migrated?.proof?.applied?.length, 25, `Migration catalog count differs for ${target}`);
+    assert.equal(migration?.proof?.applied?.length, target === "sqlite-prefix" ? packages.consumer.migrations : 25,
+      `Migration catalog count differs for ${target}`);
   }
-  const plans = records.filter((row) => row.type === "representative-plan");
-  const rows = records.filter((row) => row.type === "representative-row");
-  assert(plans.length === 8, "Representative plans are incomplete");
+  const plans = records.filter(({ type }) => type === "representative-plan");
+  const rows = records.filter(({ type }) => type === "representative-row");
+  requireEvidenceKeys(["functional", "contention"].flatMap((phase) => targets.map((target) => `${phase}/${target}`)),
+    plans.map(({ phase, target }) => `${phase}/${target}`));
   requireEvidenceKeys(plans.flatMap(({ keys }) => keys), rows.map(({ key }) => key));
-  assert(rows.length === 400, "Representative release evidence requires 400 fresh cases");
-  for (const [index, target] of targets.entries()) {
-    assert.equal(rows.filter((row) => row.target === target).length, databaseResults[index]);
+  for (const { target, phase, coverage, keys } of plans) {
+    assert.equal(coverage, target === "mysql-database" ? "focused" : "full-dialect");
+    const selected = rows.filter((row) => row.target === target && row.phase === phase);
+    requireEvidenceKeys(keys, selected.map(({ key }) => key));
+    assert(selected.every(({ key }) => (key.split("/")[2] === "contention") === (phase === "contention")),
+      `Wrong representative phase for ${target}`);
   }
-  const surfaces = Object.fromEntries(["headless", "browser", "protocol", "contention"].map((surface) => [
-    surface, rows.filter(({ key }) => key.split("/")[2] === surface).length,
-  ]));
-  assert.deepEqual(surfaces, { headless: 124, browser: 23, protocol: 15, contention: 238 });
-  return { sha256, gates: required.length, sqliteMigrations: packages.consumer.migrations, representative: rows.length, surfaces };
+  for (const target of targets) {
+    const { dialect, namespaceStrategy, cases } = databaseTargets[target];
+    const selected = rows.filter((row) => row.target === target);
+    const variant = namespaceStrategy === "database" ? target : dialect;
+    assert(selected.every(({ key, namespaceStrategy: observed }) => key.split("/")[1] === variant && observed === namespaceStrategy),
+      `Wrong representative namespace for ${target}`);
+    assert.deepEqual(databaseSurfaces.map((surface) => selected.filter(({ key }) => key.split("/")[2] === surface).length), cases,
+      `Representative surface coverage differs for ${target}`);
+  }
+  return { sha256, ...databaseCoverage(targets), ...(selectedTargets === undefined ? {} : { targets }),
+    ...(targets.includes("sqlite-prefix") ? { sqliteMigrations: packages.consumer.migrations } : {}),
+  };
 }
 
 export function packageProof(output) {
@@ -426,7 +495,7 @@ export async function executeReleaseSteps({
             step.id, step.invocation[1], step.invocation[0], databaseEnvironment,
           ), true), { project, signal: abortSignal });
         } else if (step.invocation !== undefined) {
-          const args = step.id === "runtime-verification"
+          const args = step.id === "runtime-verification" && step.runtimeSelection !== "current"
             ? [...step.invocation[1], "--packed-archives", packages.directory] : step.invocation[1];
           stdout = await inPhase("command", async () => {
             if (step.id === "lambda-invocation") await verifyRetainedLambda(lambda.directory, lambda.proof);
@@ -481,8 +550,8 @@ export async function executeReleaseSteps({
           await verifyRetainedLambda(lambda.directory, lambda.proof);
           proof = lambda.proof;
         }
-        if (step.id === "runtime-verification") proof = await runtimeProof(runDirectory, source, packages.proof);
-        if (step.id === "database-verification") proof = await databaseProof(runDirectory, source, packages.proof);
+        if (step.id === "runtime-verification") proof = await runtimeProof(runDirectory, source, packages.proof, step.runtimeSelection);
+        if (step.id === "database-verification") proof = await databaseProof(runDirectory, source, packages.proof, step.databaseTargets);
         if (step.id === "reference-benchmarks") proof = await benchmarkProof(runDirectory, source, execute);
         const logs = step.invocation === undefined ? {} : {
           logSha256: await fileDigest(join(runDirectory, `${step.id}.log`)),

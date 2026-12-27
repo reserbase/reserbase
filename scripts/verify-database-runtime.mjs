@@ -34,6 +34,22 @@ const verify = [
   "pnpm verify",
 ];
 
+export function selectRuntimeVerification(runtime, packedArchives) {
+  if (runtime !== undefined && runtime !== "current" && runtime !== "minimum") {
+    throw new Error("Select runtime current or minimum");
+  }
+  if (packedArchives !== undefined && (typeof packedArchives !== "string" || packedArchives.trim() === "")) {
+    throw new Error("Specify a directory for packed archives");
+  }
+  if (runtime === "current" && packedArchives !== undefined) {
+    throw new Error("The current runtime alone does not accept packed archives");
+  }
+  if (runtime === "minimum" && packedArchives === undefined) {
+    throw new Error("The minimum runtime alone requires packed archives");
+  }
+  return runtime === undefined ? ["current", "minimum"] : [runtime];
+}
+
 function docker(arguments_, cwd) {
   return execFileSync("docker", arguments_, {
     cwd, encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"],
@@ -117,14 +133,22 @@ export async function readRuntimeEvidence(log, runtime) {
   return { version, files, tests, ...(packedConsumer === undefined ? {} : { packedConsumer }) };
 }
 
-export function successfulRuntimeReceipt({ exitCode, version, files, tests }) {
-  return exitCode === 0 && Boolean(version && files && tests);
+export function successfulRuntimeReceipt(receipt, packedArchives) {
+  const { runtime, exitCode, signal, cleanupDiagnostics, version, files, tests, packedConsumer } = receipt;
+  return exitCode === 0 && signal === null && cleanupDiagnostics?.length === 0 && Boolean(version && files && tests)
+    && (runtime === "minimum" && packedArchives !== undefined
+      ? packedConsumer?.runtime === `v${minimumNode}`
+      : packedConsumer === undefined);
 }
 
 export async function runRuntimeVerification({
-  root, sourceDirectory, source, environment, databaseNetwork, postgresContainer, mysqlContainer, packedArchives,
+  root, sourceDirectory, source, environment, databaseNetwork, postgresContainer, mysqlContainer, packedArchives, runtime,
   observe, signal,
 }) {
+  const selected = selectRuntimeVerification(runtime, packedArchives);
+  if (packedArchives !== undefined && (!isAbsolute(packedArchives) || !(await lstat(packedArchives)).isDirectory())) {
+    throw new Error("Runtime verification requires a packed archives directory");
+  }
   if (![databaseNetwork, postgresContainer, mysqlContainer, sourceDirectory].every(Boolean)) {
     throw new Error("Runtime verification requires a frozen source snapshot and both database fixtures");
   }
@@ -142,8 +166,6 @@ export async function runRuntimeVerification({
   }
   assertFixtures();
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "reserbase-runtime-evidence-"));
-  const current = join(evidenceDirectory, "current-source");
-  const owner = `reserbase-runtime-${randomUUID()}`;
 
   async function run(runtime, command, arguments_, cwd) {
     const log = join(evidenceDirectory, `${runtime}.log`);
@@ -175,39 +197,47 @@ export async function runRuntimeVerification({
   const runtimes = [];
   function recordResult(receipt) {
     runtimes.push(receipt);
-    if (!successfulRuntimeReceipt(receipt)) {
-      failures.push(new Error(`${receipt.runtime} pnpm verify failed or did not report valid runtime metadata and test totals`));
+    if (!successfulRuntimeReceipt(receipt, packedArchives)) {
+      failures.push(new Error(`${receipt.runtime} runtime verification failed or reported incomplete evidence`));
     }
   }
-  try {
-    await cp(sourceDirectory, current, { recursive: true });
-    recordResult(await run("current", "sh", ["-euc", verify.join("\n")], current));
-  } finally {
-    await rm(current, { recursive: true, force: true });
+  if (selected.includes("current")) {
+    const current = join(evidenceDirectory, "current-source");
+    try {
+      await cp(sourceDirectory, current, { recursive: true });
+      recordResult(await run("current", "sh", ["-euc", verify.join("\n")], current));
+    } finally {
+      await rm(current, { recursive: true, force: true });
+    }
   }
 
-  signal?.throwIfAborted();
-  try {
-    recordResult(await run("minimum", "docker", minimumRuntimeArguments(
-      sourceDirectory, databaseNetwork, owner, packedArchives,
-    ), root));
-  } finally {
-    const id = ownedRuntime(owner, root);
-    if (id !== "") {
-      try {
-        const value = JSON.parse(docker(["inspect", id], root))[0];
-        await observe({
-          runtime: "minimum", state: "container", id, image: value.Image,
-          memory: value.HostConfig.Memory, oomKilled: value.State.OOMKilled,
-          exitCode: value.State.ExitCode,
-        });
-        if (value.State.OOMKilled) failures.push(new Error("Minimum runtime was OOM-killed"));
-      } finally {
-        docker(["rm", "-f", id], root);
+  if (selected.includes("minimum")) {
+    signal?.throwIfAborted();
+    const owner = `reserbase-runtime-${randomUUID()}`;
+    try {
+      recordResult(await run("minimum", "docker", minimumRuntimeArguments(
+        sourceDirectory, databaseNetwork, owner, packedArchives,
+      ), root));
+    } finally {
+      const id = ownedRuntime(owner, root);
+      if (id !== "") {
+        try {
+          const value = JSON.parse(docker(["inspect", id], root))[0];
+          await observe({
+            runtime: "minimum", state: "container", id, image: value.Image,
+            memory: value.HostConfig.Memory, oomKilled: value.State.OOMKilled,
+            exitCode: value.State.ExitCode,
+          });
+          if (value.State.OOMKilled) failures.push(new Error("Minimum runtime was OOM-killed"));
+        } finally {
+          docker(["rm", "-f", id], root);
+        }
+      } else {
+        failures.push(new Error("Missing minimum runtime container evidence"));
       }
+      if (ownedRuntime(owner, root) !== "") throw new Error("Minimum runtime container cleanup incomplete");
+      await observe({ runtime: "minimum", state: "removed", owner });
     }
-    if (ownedRuntime(owner, root) !== "") throw new Error("Minimum runtime container cleanup incomplete");
-    await observe({ runtime: "minimum", state: "removed", owner });
   }
   assertFixtures();
   if (failures.length > 0) {

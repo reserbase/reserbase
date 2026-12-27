@@ -10,20 +10,28 @@ import { lambdaArtifactProof, privateOutputDirectory } from "./build-reference-l
 import { ReleaseCommandError } from "./release-diagnostics.mjs";
 import { archiveSource } from "./verify-representative-scenarios.mjs";
 import {
-  assertReleaseCoverage, createReleaseExecutor, executeReleaseSteps, packageProof, releaseSteps,
-  requireEvidenceKeys, verifyRetainedArchives,
+  assertReleaseCoverage, createReleaseExecutor, databaseCoverage, executeReleaseSteps, packageProof, releaseSteps,
+  releaseTargetKeys, requireEvidenceKeys, verifyRetainedArchives,
 } from "./verify-release.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const groups = {
   prepare: ["public-contents", "package-contents"],
-  runtime: ["runtime-verification"],
-  database: ["database-verification"],
+  "runtime-current": ["runtime-verification"],
+  "runtime-minimum": ["runtime-verification"],
+  "database-main": ["database-verification"],
+  "database-prefix": ["database-verification"],
   applications: [
     "delivery-browser", "sdk-contract", "example-integration", "example-browser", "lambda-artifact", "lambda-invocation",
     "reference-auth-browser", "interaction-browser", "caldav-fixtures", "caldav-client-profiles", "delivery-postgres", "delivery-mysql",
   ],
   benchmark: ["reference-benchmarks"],
+};
+const selections = {
+  "runtime-current": { runtimeSelection: "current" },
+  "runtime-minimum": { runtimeSelection: "minimum" },
+  "database-main": { databaseTargets: ["postgres-schema", "mysql-database", "sqlite-prefix"] },
+  "database-prefix": { databaseTargets: ["mysql-prefix"] },
 };
 const preparations = {
   "package-contents": { phase: "setup", invocation: ["pnpm", ["install", "--frozen-lockfile"]] },
@@ -31,9 +39,9 @@ const preparations = {
     "scripts/verification-build.mjs", "ensure", "--package", "@reserbase/testing", "--host", "@reserbase/reference-next",
   ]] },
 };
-const schema = 1;
+const schema = 2;
 const receiptName = "receipt.json";
-const needsPreparation = (job) => job === "runtime" || job === "database";
+const needsPreparation = (job) => Object.hasOwn(selections, job);
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const encode = (value) => JSON.stringify(value) + "\n";
 const isHash = (value) => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
@@ -43,10 +51,17 @@ export function hostedReleaseSteps(job, output) {
   assert(job === "delivery" || Object.hasOwn(groups, job), "Unknown hosted release job");
   const steps = releaseSteps(output);
   assertReleaseCoverage(steps);
-  const partition = Object.values(groups).flat();
-  requireEvidenceKeys(steps.map(({ id }) => id).sort(), [...partition].sort());
   const ids = job === "delivery" ? ["delivery-browser"] : groups[job];
-  return ids.map((id) => steps.find((step) => step.id === id));
+  return ids.map((id) => {
+    const step = steps.find((step) => step.id === id);
+    assert(step, "Unknown step in hosted release job");
+    if (!needsPreparation(job)) return step;
+    const selection = selections[job];
+    const args = selection.runtimeSelection === undefined
+      ? selection.databaseTargets.flatMap((target) => ["--target", target])
+      : ["--runtime", selection.runtimeSelection];
+    return { ...step, ...selection, invocation: [step.invocation[0], [...step.invocation[1], ...args]] };
+  });
 }
 
 function exactFields(value, fields) {
@@ -74,28 +89,34 @@ const claims = {
     },
   },
   "runtime-verification": {
-    select({ sha256, runtimes }) {
-      return { sha256, versions: runtimes.map(({ version }) => version) };
+    select({ sha256, runtimes: [{ runtime, version }], packedConsumer }) {
+      return { sha256, runtime, version,
+        ...(packedConsumer === undefined ? {} : { packedConsumerSha256: packedConsumerDigest(packedConsumer) }),
+      };
     },
-    validate(proof) {
-      exactFields(proof, ["sha256", "versions"]);
-      const versions = [
-        /^v24\.11\.0 linux x64 ABI 137 SQLite \d+\.\d+\.\d+$/u,
-        /^v22\.24\.0 linux x64 ABI 127 SQLite \d+\.\d+\.\d+$/u,
-      ];
-      assert(isHash(proof.sha256) && Array.isArray(proof.versions) && proof.versions.length === versions.length
-        && versions.every((pattern, index) => typeof proof.versions[index] === "string" && pattern.test(proof.versions[index])),
-      "Invalid hosted runtime version evidence");
+    validate(proof, { runtimeSelection }, packages) {
+      const minimum = runtimeSelection === "minimum";
+      exactFields(proof, ["sha256", "runtime", "version", ...(minimum ? ["packedConsumerSha256"] : [])]);
+      const version = minimum ? /^v22\.24\.0 linux x64 ABI 127 SQLite \d+\.\d+\.\d+$/u
+        : /^v24\.11\.0 linux x64 ABI 137 SQLite \d+\.\d+\.\d+$/u;
+      assert(isHash(proof.sha256) && proof.runtime === runtimeSelection && typeof proof.version === "string"
+        && version.test(proof.version), "Invalid hosted runtime version evidence");
+      if (minimum) {
+        assert(proof.packedConsumerSha256 === packedConsumerDigest(packages), "Hosted packed consumer does not match preparation");
+      }
     },
   },
   "database-verification": {
-    select({ sha256, gates, sqliteMigrations, representative, surfaces }) {
-      return { sha256, gates, sqliteMigrations, representative, surfaces };
+    select(proof) {
+      return proof;
     },
-    validate(proof) {
-      exactFields(proof, ["sha256", "gates", "sqliteMigrations", "representative", "surfaces"]);
-      assert(isHash(proof.sha256) && proof.gates === 12 && proof.sqliteMigrations === 26 && proof.representative === 400
-        && isDeepStrictEqual(proof.surfaces, { headless: 124, browser: 23, protocol: 15, contention: 238 }),
+    validate(proof, { databaseTargets }, packages) {
+      const hasSqlite = databaseTargets.includes("sqlite-prefix");
+      assert(proof && isDeepStrictEqual(proof.targets, databaseTargets), "Invalid hosted database coverage targets");
+      exactFields(proof, ["sha256", "targets", "gates", "representative", "surfaces", ...(hasSqlite ? ["sqliteMigrations"] : [])]);
+      const { gates, representative, surfaces } = databaseCoverage(databaseTargets);
+      assert(isHash(proof.sha256) && proof.gates === gates && proof.representative === representative
+        && isDeepStrictEqual(proof.surfaces, surfaces) && (!hasSqlite || proof.sqliteMigrations === packages.consumer.migrations),
       "Invalid hosted database coverage evidence");
     },
   },
@@ -112,6 +133,13 @@ const claims = {
   },
 };
 
+function packedConsumerDigest({ archives, consumer }) {
+  return digest(encode({
+    archives: archives.map(({ filename, sha256 }) => [filename, sha256]),
+    consumer: [consumer.migrations, consumer.repeat, consumer.nextBuild, consumer.sdkImport],
+  }));
+}
+
 function lambdaClaim() {
   return {
     select({ sha256, files }) {
@@ -124,7 +152,7 @@ function lambdaClaim() {
   };
 }
 
-function validateReceipt(receipt, job, context, preparationSha256) {
+function validateReceipt(receipt, job, context, prepared) {
   const { runId, runAttempt, candidate } = context;
   exactFields(receipt, ["schema", "runId", "runAttempt", "candidate", "job", "state", "steps",
     ...(needsPreparation(job) ? ["preparationSha256"] : []),
@@ -136,13 +164,14 @@ function validateReceipt(receipt, job, context, preparationSha256) {
     "Hosted release receipt has an incompatible run or attempt");
   assert(isDeepStrictEqual(receipt.candidate, candidate), "Hosted release receipt has an incompatible candidate");
   if (needsPreparation(job)) {
-    assert(isHash(preparationSha256) && receipt.preparationSha256 === preparationSha256,
+    assert(isHash(prepared?.sha256) && receipt.preparationSha256 === prepared.sha256,
       "Hosted release receipt has an incompatible preparation");
   }
   assert(Array.isArray(receipt.steps), "Missing hosted release step evidence");
   const steps = hostedReleaseSteps(job, "");
   requireEvidenceKeys(steps.map(({ id }) => id), receipt.steps.map((step) => step?.id));
-  for (const [index, { id, invocation }] of steps.entries()) {
+  for (const [index, step] of steps.entries()) {
+    const { id, invocation } = step;
     const record = receipt.steps[index];
     const claim = claims[id];
     exactFields(record, ["id", ...(invocation === undefined ? [] : ["logSha256", "stdoutSha256"]),
@@ -151,7 +180,7 @@ function validateReceipt(receipt, job, context, preparationSha256) {
     if (invocation !== undefined) {
       assert(isHash(record.logSha256) && isHash(record.stdoutSha256), "Missing hosted release step digests");
     }
-    claim?.validate(record.proof);
+    claim?.validate(record.proof, step, prepared?.packages.proof);
   }
   if (job === "applications") {
     const artifact = receipt.steps.find(({ id }) => id === "lambda-artifact").proof;
@@ -160,7 +189,7 @@ function validateReceipt(receipt, job, context, preparationSha256) {
   }
 }
 
-async function readReceipt(directory, job, context, preparationSha256) {
+async function readReceipt(directory, job, context, prepared) {
   assert((await lstat(directory)).isDirectory(), "Expected a regular hosted artifact directory");
   const names = job === "prepare" ? ["packages", receiptName] : [receiptName];
   requireEvidenceKeys(names, (await readdir(directory)).sort());
@@ -176,7 +205,7 @@ async function readReceipt(directory, job, context, preparationSha256) {
     throw new Error("Invalid hosted receipt JSON");
   }
   assert(content === encode(receipt), "Expected canonical hosted receipt JSON");
-  validateReceipt(receipt, job, context, preparationSha256);
+  validateReceipt(receipt, job, context, prepared);
   return { receipt, sha256: digest(content) };
 }
 
@@ -194,14 +223,26 @@ export async function aggregateHostedReceipts(input, context) {
   const prepared = await readPreparation(join(input, "prepare"), context);
   const receipts = { prepare: prepared.sha256 };
   const observed = prepared.receipt.steps.map(({ id }) => id);
+  const runtimes = [];
+  const targets = [];
+  const splitDigests = [];
   for (const job of Object.keys(groups).filter((name) => name !== "prepare")) {
-    const { receipt, sha256 } = await readReceipt(join(input, job), job, context, prepared.sha256);
+    const { receipt, sha256 } = await readReceipt(join(input, job), job, context, prepared);
     if (needsPreparation(job)) {
       assert(receipt.runAttempt >= prepared.receipt.runAttempt, "Hosted job predates its preparation");
+      const [{ proof }] = receipt.steps;
+      if (proof.runtime !== undefined) runtimes.push(proof.runtime);
+      else targets.push(...proof.targets);
+      splitDigests.push(proof.sha256);
+    } else {
+      observed.push(...receipt.steps.map(({ id }) => id));
     }
-    observed.push(...receipt.steps.map(({ id }) => id));
     receipts[job] = sha256;
   }
+  requireEvidenceKeys(["current", "minimum"], runtimes);
+  requireEvidenceKeys([...releaseTargetKeys].sort(), targets.sort());
+  assert(new Set(splitDigests).size === splitDigests.length, "Hosted partitions reused the same ledger");
+  observed.push("runtime-verification", "database-verification");
   const ordered = releaseSteps("").map(({ id }) => id);
   requireEvidenceKeys([...ordered].sort(), observed.sort());
   return { schema, ...context, state: "passed", executed: ordered, receipts };
@@ -309,7 +350,7 @@ async function runHostedJob(job, { work, input, output }, { source, context }) {
       schema, ...context, job, state: "passed", ...(prepared === undefined ? {} : { preparationSha256: prepared.sha256 }),
       steps: observed,
     };
-    validateReceipt(receipt, job, context, prepared?.sha256);
+    validateReceipt(receipt, job, context, prepared);
     await exportReceipt(output, receipt, job === "prepare" ? result.packages : undefined);
     abort.signal.throwIfAborted();
   } finally {
@@ -323,7 +364,7 @@ async function main() {
     work: { type: "string" }, input: { type: "string" }, output: { type: "string" },
   } });
   assert(extra.length === 0 && (job === "aggregate" || job === "delivery" || Object.hasOwn(groups, job)),
-    "Use a fixed hosted release job: prepare, runtime, database, applications, benchmark, delivery, or aggregate");
+    `Use a fixed hosted release job: ${Object.keys(groups).join(", ")}, delivery, or aggregate`);
   assert(Boolean(values.work) === (job !== "aggregate") && Boolean(values.output) === (job !== "delivery")
     && Boolean(values.input) === (job === "aggregate" || needsPreparation(job)), "Invalid hosted release job arguments");
   const output = values.output === undefined ? undefined : await outsideCheckout(values.output);
