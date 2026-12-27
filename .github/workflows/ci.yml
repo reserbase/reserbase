@@ -68,7 +68,7 @@ jobs:
         run: pnpm typecheck:verification
 
       - name: Check generated SDK
-        if: steps.scope.outputs.scope == 'client'
+        if: steps.scope.outputs.scope != 'documentation' && steps.scope.outputs.scope != 'examples'
         run: pnpm --filter @reserbase/sdk check:generated
 
       - name: Run unit tests

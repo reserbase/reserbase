@@ -36,12 +36,12 @@ Jobs run only when the repository is public. They use standard Ubuntu 24.04 runn
 
 The [change classifier](scripts/ci-scope.mjs) checks both sides of a rename. For pull requests it checks the proposed changes and the merge result. Documentation-only changes check public content, links and README images without installing the workspace.
 
-Code changes retain type checks, package boundaries and product unit tests. The [CI runner](scripts/run-ci.mjs) narrows the build and test selection for known paths.
+Code changes retain type checks, package boundaries and product unit tests. The [CI runner](scripts/run-ci.mjs) narrows the build and test selection for known paths. CI also checks the generated SDK against the server contract unless the changes affect only isolated example files or documentation.
 
 | Change | Checks |
 | --- | --- |
 | Selected files in individual examples | Build the workspace packages and affected Next.js hosts. Run the affected example tests. Omit unrelated build, process and reference verification tests. |
-| SDK source or unit tests only | Build all hosts and check the generated SDK. Omit build and process verification tests. |
+| SDK source or unit tests only | Build all hosts. Omit build and process verification tests and database integration. |
 | Other recognized package source | Build all hosts. Omit build and process verification tests. Keep database integration on pushes to `main`. |
 | Tooling, shared configuration, unrecognized inputs or an uncertain comparison | Build all hosts and run all unit tests. Keep database integration on pushes to `main`. |
 

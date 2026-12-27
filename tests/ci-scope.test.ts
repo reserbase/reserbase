@@ -58,6 +58,9 @@ beforeEach(() => {
   write("README.md", "Readme\n");
   write("ROADMAP.md", "Roadmap\n");
   write("src/application.ts", "export const value = 1;\n");
+  for (const name of ["academy", "auto-service", "clinic", "meeting-room", "museum", "salon"]) {
+    write(`examples/${name}/package.json`, JSON.stringify({ name: `@reserbase/example-${name}` }));
+  }
   base = commit();
 });
 
@@ -262,6 +265,38 @@ describe("CI scope", () => {
     const before = git("rev-parse", "HEAD");
     git("mv", "examples/clinic/app/api/reserbase/route.ts", "examples/clinic/app/page.tsx");
     expect(push(commit(), before)).toBe('scope=full\nexamples=["clinic"]');
+  });
+
+  it("tests a surviving example after a source deletion", () => {
+    write("examples/clinic/app/page.tsx");
+    const before = commit();
+    git("rm", "examples/clinic/app/page.tsx");
+    expect(push(commit(), before)).toBe('scope=full\nexamples=["clinic"]');
+  });
+
+  it("tests both surviving examples after a cross-host rename", () => {
+    write("examples/clinic/app/page.tsx");
+    const before = commit();
+    mkdirSync(join(repository, "examples/museum/app"));
+    git("mv", "examples/clinic/app/page.tsx", "examples/museum/app/page.tsx");
+    expect(push(commit(), before)).toBe('scope=full\nexamples=["clinic","museum"]');
+  });
+
+  it("runs full CI without targeting an example removed from the checkout", () => {
+    write("examples/clinic/app/page.tsx");
+    const before = commit();
+    git("rm", "-r", "examples/clinic");
+    expect(push(commit(), before)).toBe("scope=full");
+  });
+
+  it("runs full CI for an example path without a checked-in manifest", () => {
+    git("rm", "examples/clinic/package.json");
+    const before = commit();
+    write("examples/clinic/app/page.tsx");
+    write("examples/clinic/package.json", '{"name":"@reserbase/example-clinic"}');
+    git("add", "--", "examples/clinic/app/page.tsx");
+    git("commit", "-qm", "only the page is tracked");
+    expect(push(git("rev-parse", "HEAD"), before)).toBe("scope=full");
   });
 
   it("uses full CI when a product file is deleted", () => {

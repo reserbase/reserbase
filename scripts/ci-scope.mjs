@@ -63,18 +63,26 @@ function changedFiles(base, head) {
   return files;
 }
 
-function classify(files) {
+function classify(files, checkout) {
   if (files.length === 0) return { scope: "full" };
   const code = files.filter(({ path }) => !documentation.has(path));
   if (code.length === 0) return { scope: "documentation" };
-  const examples = exampleNames.filter((name) => code.some(({ path, status }) =>
-    status !== "D" && path.startsWith(`examples/${name}/`)));
+  const affected = exampleNames.filter((name) => code.some(({ path }) => path.startsWith(`examples/${name}/`)));
+  const manifests = affected.map((name) => `examples/${name}/package.json`);
+  // Only target manifests that still exist as regular files in the checked-out commit.
+  const tracked = manifests.length === 0 ? [] : git(
+    "ls-tree", "-z", "--format=%(objectmode) %(objecttype) %(path)", checkout, "--", ...manifests,
+  ).split("\0");
+  const examples = affected.filter((_, index) =>
+    tracked.includes(`100644 blob ${manifests[index]}`) || tracked.includes(`100755 blob ${manifests[index]}`));
   // Removed executable inputs can affect discovery and dependency boundaries.
   if (code.some(({ status }) => status === "D")) return { scope: "full", examples };
   const paths = code.map(({ path }) => path);
   if (paths.every((path) => sdkCode.test(path))) return { scope: "client" };
   if (paths.every((path) => productCode.test(path) || sdkCode.test(path))) return { scope: "product" };
-  if (paths.every((path) => isolatedExampleFiles.has(path))) return { scope: "examples", examples };
+  if (examples.length === affected.length && paths.every((path) => isolatedExampleFiles.has(path))) {
+    return { scope: "examples", examples };
+  }
   return { scope: "full", examples };
 }
 
@@ -89,14 +97,14 @@ function scope() {
     if (eventName === "push") {
       assert.equal(event.ref, "refs/heads/main");
       assert.equal(event.after, checkout);
-      return classify(changedFiles(commit(event.before), checkout));
+      return classify(changedFiles(commit(event.before), checkout), checkout);
     }
     const base = commit(event.pull_request.base.sha);
     const head = commit(event.pull_request.head.sha);
     assert.deepEqual(git("show", "-s", "--format=%P", checkout).trim().split(" "), [base, head]);
     const mergeBase = git("merge-base", "--all", base, head).trim();
     assert(oid.test(mergeBase));
-    return classify([...changedFiles(mergeBase, head), ...changedFiles(base, checkout)]);
+    return classify([...changedFiles(mergeBase, head), ...changedFiles(base, checkout)], checkout);
   } catch {
     return { scope: "full" };
   }
