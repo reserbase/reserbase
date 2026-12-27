@@ -9,7 +9,21 @@ export interface AgentBrowserSmokeOptions {
   readonly environment?: Readonly<NodeJS.ProcessEnv>;
   readonly sessionPrefix?: string;
   readonly sensitiveValues?: readonly string[];
+  readonly observe?: (observation: AgentBrowserSmokeObservation) => void;
 }
+
+type AgentBrowserSmokeObservation = Readonly<{
+  durationMs: number;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  passed: boolean;
+}> & (
+  | Readonly<{
+      phase: "batch";
+      commands: readonly Readonly<{ passed: boolean; evidenceStatus?: number }>[];
+    }>
+  | Readonly<{ phase: "close" }>
+);
 
 export interface AgentBrowserCommandEvidence {
   readonly args: readonly string[];
@@ -346,6 +360,17 @@ function hasExpectedSnapshotText(value: unknown): boolean {
   return false;
 }
 
+function observedCommands(value: unknown, commands: readonly (readonly string[])[]) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, commands.length).map((entry, index) => {
+    const passed = entry?.success === true;
+    const status = commands[index]?.[0] === "eval"
+      ? safeEvalEvidence(entry?.result)?.evidence.status
+      : undefined;
+    return status === undefined ? { passed } : { passed, evidenceStatus: status };
+  });
+}
+
 export async function runAgentBrowserSmoke(
   options: AgentBrowserSmokeOptions,
 ): Promise<AgentBrowserSmokeEvidence> {
@@ -378,6 +403,16 @@ export async function runAgentBrowserSmoke(
   ] as const;
   let batchResult: CommandResult | undefined;
   let closeResult: CommandResult | undefined;
+  let batchOutput: unknown;
+  let batchPassed = false;
+  const batchStarted = performance.now();
+  const observe = (observation: AgentBrowserSmokeObservation) => {
+    try {
+      options.observe?.(observation);
+    } catch {
+      // An observer cannot change verification or cleanup outcomes.
+    }
+  };
 
   try {
     batchResult = await runCommand(
@@ -391,6 +426,7 @@ export async function runAgentBrowserSmoke(
       sensitiveValues,
       options.expectedSnapshotText,
     );
+    batchOutput = batch.value;
     const entries = batchEntries(batch.value, commands.length);
     const snapshot = entries.at(-3);
     const consoleOutput = entries.at(-2);
@@ -407,6 +443,7 @@ export async function runAgentBrowserSmoke(
       throw new Error(`Browser page errors were not empty\n${JSON.stringify(pageErrors)}`);
     }
 
+    batchPassed = true;
     return Object.freeze({
       session,
       origin: options.origin,
@@ -422,13 +459,36 @@ export async function runAgentBrowserSmoke(
       },
     });
   } finally {
-    closeResult = await runCommand(
-      executable,
-      [...sharedArgs, "close"],
-      options.environment,
-    );
-    if (batchResult === undefined || batchResult.code === 0) {
-      evidence(closeResult, sensitiveValues);
+    if (options.observe !== undefined) {
+      const output = batchOutput ?? (batchResult === undefined ? undefined
+        : sanitizedCommand(batchResult, sensitiveValues, options.expectedSnapshotText).value);
+      observe({
+        phase: "batch",
+        durationMs: Math.round(performance.now() - batchStarted),
+        exitCode: batchResult?.code ?? null,
+        signal: batchResult?.signal ?? null,
+        passed: batchPassed,
+        commands: observedCommands(output, commands),
+      });
+    }
+    const closeStarted = performance.now();
+    try {
+      closeResult = await runCommand(
+        executable,
+        [...sharedArgs, "close"],
+        options.environment,
+      );
+      if (batchPassed) evidence(closeResult, sensitiveValues);
+    } catch (error) {
+      if (batchPassed) throw error;
+    } finally {
+      observe({
+        phase: "close",
+        durationMs: Math.round(performance.now() - closeStarted),
+        exitCode: closeResult?.code ?? null,
+        signal: closeResult?.signal ?? null,
+        passed: closeResult?.code === 0,
+      });
     }
   }
 }

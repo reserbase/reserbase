@@ -5,7 +5,7 @@ import {
 import {
   runAgentBrowserSmoke,
   startOwnedProcess,
-  usingOwnedProcess,
+  usingCleanup,
 } from "../packages/testing/dist/index.js";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -13,6 +13,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { reportDeliveryBrowserObservation, runReleasePhase } from "../scripts/release-diagnostics.mjs";
 import {
   STAGE_5_1_REQUIRED_BROWSER_CASE_IDS,
 } from "../scripts/verify-stage-5.mjs";
@@ -136,6 +137,13 @@ function createBrowserCommands(input: Readonly<{
   refundIntentId: string;
 }>) {
   const fixture = STAGE_5_DELIVERY_BROWSER_FIXTURE;
+  const caseEnds: { caseId: string; end: number }[] = [];
+  const record = (caseId: string, command: BrowserCommand) => {
+    commands.push(command);
+    // The smoke wrapper prepends one browser command before these interactions.
+    caseEnds.push({ caseId, end: commands.length });
+  };
+  const check = (caseId: string, expression: string) => record(caseId, evidence(caseId, expression));
   const commands: BrowserCommand[] = [
     sessionCookie(input.administratorSessionToken, input.origin),
     csrfCookie(input.csrfToken, input.origin),
@@ -152,7 +160,8 @@ function createBrowserCommands(input: Readonly<{
   fillForm(commands, "waitlist.promote", {
     waitlistEntryId: fixture.waitlistEntryId,
   });
-  commands.push(["wait", "1000"], [
+  commands.push(["wait", "1000"]);
+  record("WAITLIST-PROMOTE", [
     "eval",
     `(() => ({ evidence: { caseId: "WAITLIST-PROMOTE", status: document.body.innerText.includes(${JSON.stringify(fixture.waitlistEntryId)}) && document.body.innerText.includes('"state": "PROMOTED"') ? 200 : 500 } }))()`,
   ]);
@@ -168,18 +177,18 @@ function createBrowserCommands(input: Readonly<{
     text: "Booking {{bookingId}} was created.",
     html: "null",
   });
-  commands.push(evidence(
+  check(
     "NOTIFICATION-PUT",
     `document.body.innerText.includes(${JSON.stringify(fixture.notificationTemplateId)}) && document.body.innerText.includes('"revision": 2')`,
-  ));
+  );
   fillForm(commands, "notificationTemplate.disable", {
     templateId: fixture.notificationTemplateId,
   });
   openPage(commands, input.origin, "notification-templates");
-  commands.push(evidence(
+  check(
     "NOTIFICATION-DISABLE",
     "document.body.innerText.includes('\"lifecycleState\": \"INACTIVE\"')",
-  ));
+  );
 
   openPage(commands, input.origin, "webhooks");
   fillForm(commands, "webhookSubscription.create", {
@@ -187,7 +196,7 @@ function createBrowserCommands(input: Readonly<{
     endpointUrl: "https://hooks.example.test/stage-five",
     eventTypes: '["booking.created"]',
   });
-  commands.push([
+  record("WEBHOOK-CREATE", [
     "eval",
     `(() => {
       const node = document.querySelector('[data-reserbase-one-time-secret="true"]');
@@ -200,22 +209,22 @@ function createBrowserCommands(input: Readonly<{
   fillQuery(commands, "webhookSubscription.read", {
     subscriptionId: fixture.webhookSubscriptionId,
   });
-  commands.push(evidence(
+  check(
     "WEBHOOK-READ-SECRET-SAFE",
     "document.body.innerText.includes('\"state\": \"ACTIVE\"') && !document.body.innerText.includes(sessionStorage.getItem('stage5CreateSecret') ?? '__missing__') && document.querySelector('[data-reserbase-one-time-secret]') === null",
-  ));
+  );
   fillQuery(commands, "webhookSubscription.inspect", {
     subscriptionId: fixture.webhookSubscriptionId,
   });
-  commands.push(evidence(
+  check(
     "WEBHOOK-INSPECT",
     "document.querySelector('pre')?.innerText.trim() === '[]'",
-  ));
+  );
   fillForm(commands, "webhookSubscription.rotate", {
     subscriptionId: fixture.webhookSubscriptionId,
     overlapSeconds: "300",
   });
-  commands.push([
+  record("WEBHOOK-ROTATE", [
     "eval",
     `(() => {
       const node = document.querySelector('[data-reserbase-one-time-secret="true"]');
@@ -230,51 +239,51 @@ function createBrowserCommands(input: Readonly<{
   fillQuery(commands, "webhookSubscription.read", {
     subscriptionId: fixture.webhookSubscriptionId,
   });
-  commands.push(evidence(
+  check(
     "WEBHOOK-ROTATE-SECRET-SAFE",
     "!document.body.innerText.includes(sessionStorage.getItem('stage5CreateSecret') ?? '__missing__') && !document.body.innerText.includes(sessionStorage.getItem('stage5RotateSecret') ?? '__missing__') && document.querySelector('[data-reserbase-one-time-secret]') === null",
-  ));
+  );
   fillForm(commands, "webhookSubscription.test", {
     subscriptionId: fixture.webhookSubscriptionId,
   });
-  commands.push(evidence(
+  check(
     "WEBHOOK-TEST",
     `document.body.innerText.includes(${JSON.stringify(fixture.webhookSubscriptionId)}) && document.body.innerText.includes('"eventId"')`,
-  ));
+  );
   fillForm(commands, "webhookSubscription.disable", {
     subscriptionId: fixture.webhookSubscriptionId,
   });
   fillQuery(commands, "webhookSubscription.read", {
     subscriptionId: fixture.webhookSubscriptionId,
   });
-  commands.push(evidence(
+  check(
     "WEBHOOK-DISABLE",
     "document.body.innerText.includes('\"state\": \"DISABLED\"') && document.body.innerText.includes('\"previousSigningValidUntil\": null')",
-  ));
+  );
 
   openPage(commands, input.origin, "payments");
   fillForm(commands, "paymentIntent.reconcile", {
     paymentIntentId: input.paymentIntentId,
   });
-  commands.push(evidence(
+  check(
     "PAYMENT-RECONCILE",
     `document.body.innerText.includes(${JSON.stringify(input.paymentIntentId)}) && document.body.innerText.includes('"state": "CAPTURED"')`,
-  ));
+  );
 
   openPage(commands, input.origin, "refunds");
   fillForm(commands, "refundIntent.reconcile", {
     refundIntentId: input.refundIntentId,
   });
-  commands.push(evidence(
+  check(
     "REFUND-RECONCILE",
     `document.body.innerText.includes(${JSON.stringify(input.refundIntentId)}) && document.body.innerText.includes('"state": "DISPATCH_PENDING"')`,
-  ));
+  );
 
   openPage(commands, input.origin, "provider-state");
-  commands.push(evidence(
+  check(
     "PROVIDER-STATE",
     "document.body.innerText.includes('payment.reference') && document.body.innerText.includes('SMTP_NOT_CONFIGURED') && !/password|secret|token/i.test(document.querySelector('pre')?.innerText ?? '')",
-  ));
+  );
 
   openPage(commands, input.origin, "dead-letters");
   const replayForm = 'form[aria-labelledby="admin-form-dead-letter-replay-title"]';
@@ -283,10 +292,10 @@ function createBrowserCommands(input: Readonly<{
     ["check", `${replayForm} [name="confirmed"]`],
     ["click", `${replayForm} button[type="submit"]`],
     ["wait", "500"],
-    evidence(
-      "DEAD-LETTER-REPLAY",
-      "document.body.innerText.includes('\"state\": \"AVAILABLE\"')",
-    ),
+  );
+  check(
+    "DEAD-LETTER-REPLAY",
+    "document.body.innerText.includes('\"state\": \"AVAILABLE\"')",
   );
 
   commands.push(
@@ -294,26 +303,26 @@ function createBrowserCommands(input: Readonly<{
     csrfCookie(input.readOnlyCsrfToken, input.origin),
   );
   openPage(commands, input.origin, "webhooks");
-  commands.push(evidence(
+  check(
     "READ-ONLY-WEBHOOK",
     `document.querySelector(${JSON.stringify(querySelector("webhookSubscription.read"))}) !== null && document.querySelector(${JSON.stringify(formSelector("webhookSubscription.create"))}) === null && document.querySelector(${JSON.stringify(formSelector("webhookSubscription.rotate"))}) === null`,
-  ));
+  );
   openPage(commands, input.origin, "notification-templates");
-  commands.push(evidence(
+  check(
     "READ-ONLY-NOTIFICATION",
     `document.querySelector(${JSON.stringify(formSelector("notificationTemplate.put"))}) === null && document.querySelector(${JSON.stringify(formSelector("notificationTemplate.disable"))}) === null`,
-  ));
+  );
   openPage(commands, input.origin, "payments");
-  commands.push(evidence(
+  check(
     "READ-ONLY-PAYMENT-FILTERED",
     `document.querySelector(${JSON.stringify(formSelector("paymentIntent.reconcile"))}) === null && document.querySelector('a[href="/admin/reserbase/payments"]') === null`,
-  ));
+  );
   openPage(commands, input.origin, "dead-letters");
-  commands.push(evidence(
+  check(
     "READ-ONLY-DEAD-LETTER",
     `document.querySelector(${JSON.stringify(replayForm)}) === null`,
-  ));
-  return commands;
+  );
+  return { commands, caseEnds };
 }
 
 function authenticatedFetch(sessionToken: string) {
@@ -372,7 +381,7 @@ async function observePublicState(input: Readonly<{
       serialized,
     )
   ) {
-    throw new Error(`Stage 5 public delivery state is incomplete: ${serialized}`);
+    throw new Error("Stage 5 public delivery state is incomplete.");
   }
 }
 
@@ -421,95 +430,10 @@ async function enqueueVerifiedPaymentCallback(input: Readonly<{
   }
 }
 
-const temporaryDirectory = await mkdtemp(
-  join(tmpdir(), "reserbase-stage-five-browser-"),
-);
-const databasePath = join(temporaryDirectory, "delivery.sqlite");
-const credentialProtectionKey = randomBytes(32);
-const csrfToken = randomBytes(32).toString("base64url");
-const readOnlyCsrfToken = randomBytes(32).toString("base64url");
-const seeded = await seedStage5DeliveryBrowserFixture(
-  databasePath,
-  credentialProtectionKey,
-);
-const port = await availablePort();
-const origin = `http://127.0.0.1:${port}`;
-const child = await startOwnedProcess({
-  command: "pnpm",
-  args: ["start", "--hostname", "127.0.0.1", "--port", String(port)],
-  cwd: packageDirectory,
-  environment: {
-    ...process.env,
-    NEXT_TELEMETRY_DISABLED: "1",
-    RESERBASE_CREDENTIAL_PROTECTION_KEY: Buffer.from(
-      credentialProtectionKey,
-    ).toString("base64url"),
-    RESERBASE_DATABASE_PATH: databasePath,
-    RESERBASE_PUBLIC_ORIGIN: origin,
-  },
-  listenerPaths: [origin],
-});
-
-try {
-  await usingOwnedProcess(child, async () => {
-    await child.waitUntilReady(async (signal) => {
-      try {
-        const response = await fetch(`${origin}/api/reserbase/health/live`, { signal });
-        await response.body?.cancel();
-        return response.ok;
-      } catch {
-        return false;
-      }
-    }, {
-      description: "Stage 5 reference production host",
-      timeoutMs: 30_000,
-    });
-    const browser = await runAgentBrowserSmoke({
-      origin,
-      expectedSnapshotText: "Dead letters",
-      sessionPrefix: "reserbase-stage-five-delivery",
-      environment: {
-        ...process.env,
-        AGENT_BROWSER_DEFAULT_TIMEOUT: "5000",
-      },
-      sensitiveValues: [
-        seeded.administratorSessionToken,
-        seeded.readOnlySessionToken,
-        csrfToken,
-        readOnlyCsrfToken,
-      ],
-      interactionCommands: createBrowserCommands({
-        ...seeded,
-        csrfToken,
-        readOnlyCsrfToken,
-        origin,
-      }),
-    });
-    const browserOutput = JSON.stringify(browser.batch.value);
-    for (const caseId of STAGE_5_1_REQUIRED_BROWSER_CASE_IDS) {
-      if (!browserOutput.includes(`"caseId":"${caseId}","status":200`)) {
-        const failed = Array.isArray(browser.batch.value)
-          ? browser.batch.value.find((entry) => (
-              JSON.stringify(entry).includes(`"caseId":"${caseId}"`)
-            ))
-          : undefined;
-        throw new Error(
-          `Stage 5 browser case ${caseId} did not pass: ${JSON.stringify(failed)}`,
-        );
-      }
-    }
-    await enqueueVerifiedPaymentCallback({
-      credentialProtectionKey,
-      origin,
-      paymentIntentId: seeded.paymentIntentId,
-    });
-    await observePublicState({
-      administratorSessionToken: seeded.administratorSessionToken,
-      csrfToken,
-      origin,
-    });
-  });
-
+async function observeDurableState(databasePath: string, seeded: Readonly<{
+  paymentIntentId: string;
+  refundIntentId: string;
+}>) {
   const durable = await readStage5DeliveryBrowserDurableState(databasePath, {
     paymentIntentId: seeded.paymentIntentId,
     refundIntentId: seeded.refundIntentId,
@@ -567,14 +491,114 @@ try {
       !durable.auditActions.includes(action)
     ))
   ) {
-    throw new Error(
-      `Stage 5 durable delivery state is incomplete: ${JSON.stringify(durable)}`,
-    );
+    throw new Error("Stage 5 durable delivery state is incomplete.");
   }
-} finally {
-  await rm(temporaryDirectory, { recursive: true, force: true });
 }
 
-process.stdout.write(
-  `Stage 5 delivery administration browser verification passed (${STAGE_5_1_REQUIRED_BROWSER_CASE_IDS.length} flows) with agent-browser.\n`,
-);
+const inPhase = <T>(phase: string, run: () => Promise<T>): Promise<T> =>
+  runReleasePhase({ step: "delivery-browser", phase }, run);
+let browserExitCode = 0;
+
+async function runDeliveryBrowser() {
+  const temporaryDirectory = await inPhase("setup", () => mkdtemp(
+    join(tmpdir(), "reserbase-stage-five-browser-"),
+  ));
+  await usingCleanup(async () => {
+    const databasePath = join(temporaryDirectory, "delivery.sqlite");
+    const credentialProtectionKey = randomBytes(32);
+    const csrfToken = randomBytes(32).toString("base64url");
+    const readOnlyCsrfToken = randomBytes(32).toString("base64url");
+    const seeded = await inPhase("fixture", () => seedStage5DeliveryBrowserFixture(
+      databasePath,
+      credentialProtectionKey,
+    ));
+    const { child, origin } = await inPhase("host-startup", async () => {
+      const port = await availablePort();
+      const origin = `http://127.0.0.1:${port}`;
+      const child = await startOwnedProcess({
+        command: "pnpm",
+        args: ["start", "--hostname", "127.0.0.1", "--port", String(port)],
+        cwd: packageDirectory,
+        environment: {
+          ...process.env,
+          NEXT_TELEMETRY_DISABLED: "1",
+          RESERBASE_CREDENTIAL_PROTECTION_KEY: Buffer.from(credentialProtectionKey).toString("base64url"),
+          RESERBASE_DATABASE_PATH: databasePath,
+          RESERBASE_PUBLIC_ORIGIN: origin,
+        },
+        listenerPaths: [origin],
+      });
+      return { child, origin };
+    });
+    await usingCleanup(async () => {
+      await inPhase("readiness", () => child.waitUntilReady(async (signal) => {
+        try {
+          const response = await fetch(`${origin}/api/reserbase/health/live`, { signal });
+          await response.body?.cancel();
+          return response.ok;
+        } catch {
+          return false;
+        }
+      }, {
+        description: "Stage 5 reference production host",
+        timeoutMs: 30_000,
+      }));
+      const { commands, caseEnds } = createBrowserCommands({
+        ...seeded,
+        csrfToken,
+        readOnlyCsrfToken,
+        origin,
+      });
+      const browser = await runAgentBrowserSmoke({
+        origin,
+        expectedSnapshotText: "Dead letters",
+        sessionPrefix: "reserbase-stage-five-delivery",
+        environment: {
+          ...process.env,
+          AGENT_BROWSER_DEFAULT_TIMEOUT: "5000",
+        },
+        sensitiveValues: [
+          seeded.administratorSessionToken,
+          seeded.readOnlySessionToken,
+          csrfToken,
+          readOnlyCsrfToken,
+        ],
+        interactionCommands: commands,
+        observe(observation) {
+          const exitCode = reportDeliveryBrowserObservation(observation, caseEnds);
+          if (browserExitCode === 0) browserExitCode = exitCode;
+        },
+      });
+      const browserOutput = JSON.stringify(browser.batch.value);
+      for (const caseId of STAGE_5_1_REQUIRED_BROWSER_CASE_IDS) {
+        if (!browserOutput.includes(`"caseId":"${caseId}","status":200`)) {
+          throw new Error(`Stage 5 browser case ${caseId} did not pass.`);
+        }
+      }
+      await inPhase("public-state", async () => {
+        await enqueueVerifiedPaymentCallback({
+          credentialProtectionKey,
+          origin,
+          paymentIntentId: seeded.paymentIntentId,
+        });
+        await observePublicState({
+          administratorSessionToken: seeded.administratorSessionToken,
+          csrfToken,
+          origin,
+        });
+      });
+    }, [() => inPhase("host-teardown", () => child.close())]);
+
+    await inPhase("durable-state", () => observeDurableState(databasePath, seeded));
+  }, [() => inPhase("teardown", () => rm(temporaryDirectory, { recursive: true, force: true }))]);
+}
+
+try {
+  await runDeliveryBrowser();
+  process.stdout.write(
+    `Stage 5 delivery administration browser verification passed (${STAGE_5_1_REQUIRED_BROWSER_CASE_IDS.length} flows) with agent-browser.\n`,
+  );
+} catch {
+  process.stderr.write("Stage 5 delivery administration browser verification failed.\n");
+  process.exitCode = browserExitCode || 1;
+}

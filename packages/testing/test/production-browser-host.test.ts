@@ -303,6 +303,14 @@ if (args.includes("batch") && process.env.FAKE_AGENT_BROWSER_FAIL === "1") {
 }
 if (args.includes("batch")) {
   const commands = JSON.parse(input);
+  if (process.env.FAKE_AGENT_BROWSER_INTERACTION_FAILURE_SECRET) {
+    const secret = process.env.FAKE_AGENT_BROWSER_INTERACTION_FAILURE_SECRET;
+    console.log(JSON.stringify([
+      { command: commands[0], success: true, data: { url: secret } },
+      { command: commands[1], success: false, error: secret },
+    ]));
+    process.exitCode = 7;
+  } else {
   console.log(JSON.stringify(commands.map((command) => {
     if (command[0] === "snapshot") {
       return { command, success: true, data: { snapshot: "heading \\\"Expected host\\\" " + (process.env.FAKE_AGENT_BROWSER_SNAPSHOT_SECRET ?? "") } };
@@ -321,7 +329,9 @@ if (args.includes("batch")) {
     }
     return { command, success: true, data: { completed: true, privateValue: process.env.FAKE_AGENT_BROWSER_COMMAND_SECRET } };
   })));
+  }
 } else {
+  if (process.env.FAKE_AGENT_BROWSER_CLOSE_FAILURE === "1") process.exitCode = 9;
   console.log(JSON.stringify({ success: true, data: { closed: true, privateValue: process.env.FAKE_AGENT_BROWSER_CLOSE_SECRET } }));
 }
 `);
@@ -411,6 +421,38 @@ describe("agent-browser smoke wrapper", () => {
       const commands = (await readFile(logPath, "utf8")).trim().split("\n");
       expect(commands).toHaveLength(2);
       expect(commands[1]).toContain("close");
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  test("observes a failed interaction and failed cleanup without leaking command data or masking the failure", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "reserbase-agent-browser-"));
+    const secret = "secret-interaction-session-data";
+    const observations: unknown[] = [];
+
+    try {
+      const executable = await createFakeAgentBrowser(directory);
+      await expect(runAgentBrowserSmoke({
+        executable,
+        origin: "http://127.0.0.1:43124",
+        expectedSnapshotText: "Expected host",
+        interactionCommands: [["fill", "#test-token", secret]],
+        environment: {
+          FAKE_AGENT_BROWSER_LOG: join(directory, "commands.jsonl"),
+          FAKE_AGENT_BROWSER_CLOSE_FAILURE: "1",
+          FAKE_AGENT_BROWSER_INTERACTION_FAILURE_SECRET: secret,
+        },
+        observe: (record: unknown) => observations.push(record),
+      })).rejects.toThrow(/code 7/u);
+      expect(JSON.stringify(observations)).not.toContain(secret);
+      expect(observations).toEqual([
+        {
+          phase: "batch", durationMs: expect.any(Number), exitCode: 7, signal: null, passed: false,
+          commands: [{ passed: true }, { passed: false }],
+        },
+        { phase: "close", durationMs: expect.any(Number), exitCode: 9, signal: null, passed: false },
+      ]);
     } finally {
       await rm(directory, { force: true, recursive: true });
     }

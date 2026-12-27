@@ -10,6 +10,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { createServer } from "vite";
 
 import { verifyFunctionalReceipt } from "./run-stage-6-database-functional.mjs";
+import { assertSQLiteDeploymentDocumentation } from "./sqlite-release-documentation.mjs";
 import { archiveSource, command, withDatabases } from "./verify-representative-scenarios.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -281,8 +282,7 @@ finally { db.close(); }`, join(root, "examples", "meeting-room", "package.json")
           const specs = functional.databaseFunctionalCommands(target);
           const suites = await runFunctionalChecks(specs, environment, scratch, target, write);
           if (target.dialect === "sqlite") {
-            const readme = await readFile(join(root, "README.md"), "utf8");
-            assert(/SQLite[^\n]*single-node/u.test(readme), "SQLite single-node supported deployment is not documented");
+            await assertSQLiteDeploymentDocumentation(root);
           }
           const options = await publicRows("functional", target, functionalSurfaces);
           const rows = await representative.runDatabaseRepresentativeRows(target, options, functionalSurfaces);

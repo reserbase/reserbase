@@ -1,0 +1,129 @@
+import { constants } from "node:os";
+
+import { STAGE_5_1_REQUIRED_BROWSER_CASE_IDS } from "./verify-stage-5.mjs";
+
+export const releaseStepIds = Object.freeze([
+  "public-contents", "package-contents", "runtime-verification", "database-verification",
+  "sdk-contract", "example-integration", "example-browser", "lambda-artifact", "lambda-invocation",
+  "reference-auth-browser", "interaction-browser", "caldav-fixtures", "caldav-client-profiles",
+  "delivery-browser", "delivery-postgres", "delivery-mysql", "reference-benchmarks",
+]);
+
+const generalPhases = ["setup", "command", "proof", "teardown"];
+const deliveryPhases = ["build", "fixture", "host-startup", "readiness", "browser-startup", "interaction",
+  "browser-teardown", "host-teardown", "public-state", "durable-state"];
+const cleanups = ["not-required", "passed", "failed"];
+const fields = ["type", "step", "phase", "caseId", "durationMs", "exitCode", "signal", "cleanup"];
+
+function isDiagnostic(record) {
+  return record !== null && typeof record === "object"
+    && Object.keys(record).length === fields.length && fields.every((field) => Object.hasOwn(record, field))
+    && record.type === "release-diagnostic"
+    && releaseStepIds.includes(record.step)
+    && (generalPhases.includes(record.phase) || record.step === "delivery-browser" && deliveryPhases.includes(record.phase))
+    && (record.caseId === null || record.phase === "interaction" && STAGE_5_1_REQUIRED_BROWSER_CASE_IDS.includes(record.caseId))
+    && (record.durationMs === null && ["interaction", "browser-startup"].includes(record.phase)
+      || Number.isSafeInteger(record.durationMs) && record.durationMs >= 0)
+    && (record.exitCode === null || Number.isSafeInteger(record.exitCode) && record.exitCode >= 0 && record.exitCode <= 255)
+    && (record.signal === null || typeof record.signal === "string" && Object.hasOwn(constants.signals, record.signal))
+    && cleanups.includes(record.cleanup);
+}
+
+function stdout(line) {
+  process.stdout.write(line);
+}
+
+export function publishDeliveryDiagnostics(output, write = stdout) {
+  let observed = false;
+  for (const line of output.split("\n")) {
+    if (!line.startsWith('{"type":"release-diagnostic"') || line.length > 512) continue;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (record?.step !== "delivery-browser" || !isDiagnostic(record)) continue;
+    write(JSON.stringify(record) + "\n");
+    observed = true;
+  }
+  return observed;
+}
+
+export class ReleaseCommandError extends Error {
+  constructor(message, { exitCode, signal, cleanupDiagnostics }, phase) {
+    super(message);
+    this.exitCode = exitCode || 1;
+    this.signal = signal;
+    this.cleanup = cleanupDiagnostics.length === 0 ? "passed" : "failed";
+    this.phase = phase;
+  }
+}
+
+export function reportReleaseDiagnostic(record, write = stdout) {
+  const diagnostic = { type: "release-diagnostic", ...record };
+  if (isDiagnostic(diagnostic)) write(JSON.stringify(diagnostic) + "\n");
+}
+
+export function reportDeliveryBrowserObservation(observation, cases, write) {
+  const { durationMs, signal, passed } = observation;
+  const failedExit = observation.exitCode || (signal === null ? 1 : 128 + constants.signals[signal]);
+  const report = (phase, fields) => reportReleaseDiagnostic({
+    step: "delivery-browser", phase, caseId: null, durationMs, exitCode: 0, signal: null, cleanup: "not-required", ...fields,
+  }, write);
+  if (observation.phase === "close") {
+    report("browser-teardown", { exitCode: passed ? 0 : failedExit, signal, cleanup: passed ? "passed" : "failed" });
+    return passed ? 0 : failedExit;
+  }
+
+  const { commands } = observation;
+  const failedCommand = commands.findIndex(({ passed }) => !passed);
+  const failedAt = failedCommand === -1 ? commands.length : failedCommand;
+  if (failedAt < 3) {
+    report("browser-startup", { exitCode: failedExit, signal });
+    return failedExit;
+  }
+  // The browser CLI times the whole batch. Its individual results have no timing data.
+  report("browser-startup", { durationMs: null });
+  for (const { caseId, end } of cases) {
+    if (end >= failedAt) {
+      report("interaction", { caseId, durationMs: null, exitCode: failedExit, signal });
+      break;
+    }
+    report("interaction", { caseId, durationMs: null, exitCode: commands[end].evidenceStatus === 200 ? 0 : 1 });
+  }
+  report("interaction", { exitCode: passed ? 0 : failedExit, signal });
+  return passed ? 0 : failedExit;
+}
+
+export async function runReleasePhase({ step, phase, caseId = null, write, managedCleanup = false }, run) {
+  const started = performance.now();
+  const report = (exitCode, signal, cleanup, failedPhase = phase) => reportReleaseDiagnostic({
+    step, phase: failedPhase, caseId, durationMs: Math.round(performance.now() - started), exitCode, signal, cleanup,
+  }, write);
+  try {
+    const result = await run();
+    report(0, null, managedCleanup || phase.endsWith("teardown") ? "passed" : "not-required");
+    return result;
+  } catch (error) {
+    if (error instanceof ReleaseCommandError) report(error.exitCode, error.signal, error.cleanup, error.phase);
+    else report(1, null, phase.endsWith("teardown") ? "failed" : "not-required");
+    throw error;
+  }
+}
+
+export async function withReleaseCleanup(run, cleanup) {
+  let failed = false;
+  try {
+    return await run();
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      await cleanup();
+    } catch (error) {
+      if (!failed) throw error;
+    }
+  }
+}
