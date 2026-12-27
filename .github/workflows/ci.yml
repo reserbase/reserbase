@@ -25,24 +25,52 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
+      - name: Classify changed paths
+        id: scope
+        run: node scripts/ci-scope.mjs >> "$GITHUB_OUTPUT" || echo "scope=full" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js for documentation checks
+        if: steps.scope.outputs.scope == 'documentation'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.11.0'
+          package-manager-cache: false
+
+      - name: Check public documentation
+        if: steps.scope.outputs.scope == 'documentation'
+        run: |
+          node scripts/ci-scope.mjs --check-images
+          node --input-type=module <<'NODE'
+          import { verifyPublicContents } from './scripts/verify-release.mjs';
+
+          const { documents, links } = await verifyPublicContents();
+          console.log(`Verified ${documents} public documents and ${links} links`);
+          NODE
+
       - uses: ./.github/actions/setup
+        if: steps.scope.outputs.scope != 'documentation'
 
       - name: Build workspace
+        if: steps.scope.outputs.scope != 'documentation'
         run: pnpm build:verification
 
       - name: Check types
+        if: steps.scope.outputs.scope != 'documentation'
         run: pnpm typecheck:verification
 
       - name: Run unit tests
+        if: steps.scope.outputs.scope != 'documentation'
         run: pnpm test:unit --no-file-parallelism
 
       - name: Check package boundaries
+        if: steps.scope.outputs.scope != 'documentation'
         run: pnpm check:boundaries
 
       - name: Run database integration tests
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.scope.outputs.scope != 'documentation' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
           node --input-type=module <<'NODE'
