@@ -354,6 +354,155 @@ async function priorReleaseProgress(output, ledgerPath, source) {
     packages, lambda };
 }
 
+export function createReleaseExecutor(runDirectory, abortSignal, environment) {
+  return async function execute(id, args, command, extraEnvironment = {}, baseEnvironment = environment) {
+    const log = join(runDirectory, `${id}.log`);
+    const stdout = join(runDirectory, `${id}.stdout`);
+    await writeFile(log, "", { flag: "wx", mode: 0o600 });
+    await writeFile(stdout, "", { flag: "wx", mode: 0o600 });
+    const result = await executeVerificationCommand({
+      command, arguments: args, cwd: root, environment: { ...baseEnvironment, ...extraEnvironment }, abortSignal,
+      onStdout(chunk) { appendFileSync(stdout, chunk); appendFileSync(log, chunk); },
+      onStderr(chunk) { appendFileSync(log, chunk); },
+    });
+    const failed = result.exitCode !== 0 || result.cleanupDiagnostics.length > 0;
+    const contents = await readFile(stdout, "utf8").catch((error) => {
+      if (!failed) throw error;
+      return "";
+    });
+    const observedDelivery = id === "delivery-browser" && publishDeliveryDiagnostics(contents);
+    if (failed) {
+      throw new ReleaseCommandError(`${id} command failed. See ${log}`, result,
+        id === "delivery-browser" && !observedDelivery ? "build" : undefined);
+    }
+    return contents;
+  };
+}
+
+export async function executeReleaseSteps({
+  steps, output, runDirectory, source, write, abortSignal, environment, attempt, execute,
+  packages, lambda, preparations = {},
+}) {
+  const executed = [];
+  for (const step of steps) {
+    abortSignal.throwIfAborted();
+    const startedAt = new Date().toISOString();
+    const exampleDatabases = step.id === "example-integration";
+    const project = ["example-integration", "delivery-postgres", "delivery-mysql"].includes(step.id)
+      ? `reserbase-release-${randomBytes(8).toString("hex")}` : undefined;
+    const scratch = ["package-contents", "lambda-invocation"].includes(step.id)
+      ? join(runDirectory, `${step.id}-scratch`) : undefined;
+    await write({ type: "step", state: "started", id: step.id, attempt, startedAt, stages: step.stages, project, scratch });
+    process.stdout.write(`[${step.id}] started\n`);
+    const inPhase = (phase, operation, managedCleanup) => runReleasePhase({ step: step.id, phase, managedCleanup }, operation);
+    try {
+      let stdout;
+      let ownsScratch = false;
+      let ownsProject = false;
+      await withReleaseCleanup(async () => {
+        await inPhase("setup", async () => {
+          if (step.invocation !== undefined && process.platform === "darwin" && environment.AGENT_BROWSER_EXECUTABLE_PATH === undefined) {
+            await access(chrome);
+            environment.AGENT_BROWSER_EXECUTABLE_PATH = chrome;
+          }
+          if (project !== undefined) {
+            assert(!Object.values(deliveryResources(project)).some(Boolean), "Registered release project already exists");
+            ownsProject = true;
+          }
+          if (scratch !== undefined) {
+            await mkdir(scratch, { mode: 0o700 });
+            ownsScratch = true;
+          }
+        });
+        const preparation = preparations[step.id];
+        if (preparation !== undefined) {
+          const { phase, invocation: [command, args] } = preparation;
+          await inPhase(phase, () => execute(`${step.id}-${phase}`, args, command), true);
+        }
+        if (exampleDatabases) {
+          stdout = await withDatabases(["postgres", "mysql"], (resource) => write({
+            type: "resource", id: step.id, attempt, ...resource,
+          }), ({ environment: databaseEnvironment }) => inPhase("command", () => execute(
+            step.id, step.invocation[1], step.invocation[0], databaseEnvironment,
+          ), true), { project, signal: abortSignal });
+        } else if (step.invocation !== undefined) {
+          const args = step.id === "runtime-verification"
+            ? [...step.invocation[1], "--packed-archives", packages.directory] : step.invocation[1];
+          stdout = await inPhase("command", async () => {
+            if (step.id === "lambda-invocation") await verifyRetainedLambda(lambda.directory, lambda.proof);
+            return execute(step.id, args, step.invocation[0], {
+              ...(project === undefined ? {} : { RESERBASE_DELIVERY_PROJECT: project }),
+              ...(step.id === "package-contents" ? {
+                RESERBASE_PACKAGE_VERIFICATION_ROOT: scratch,
+                RESERBASE_PACKAGE_ARTIFACTS: join(runDirectory, "packages"),
+              } : {}),
+              ...(step.id === "lambda-invocation" ? { RESERBASE_LAMBDA_ARTIFACT: lambda.directory } : {}),
+            }, step.id === "lambda-invocation" ? lambdaEnvironment(scratch)
+              : step.id === "lambda-artifact" ? lambdaEnvironment(runDirectory) : environment);
+          }, true);
+        }
+      }, async () => {
+        if (!ownsScratch && !ownsProject) return;
+        await inPhase("teardown", async () => {
+          if (ownsScratch) {
+            await rm(scratch, { recursive: true, force: true });
+            assert(!await hasFile(scratch), "Owned release scratch remains after cleanup");
+            await write({ type: "resource", id: step.id, attempt, scratch, state: "removed" });
+          }
+          if (ownsProject) {
+            const resource = await settleDeliveryResources(project, join(runDirectory, `${step.id}.stdout`));
+            if (!exampleDatabases && stdout !== undefined) {
+              assert.equal(resource.closedPorts.length, 1, "Delivery command did not record its database listener");
+            }
+            await write({ type: "resource", id: step.id, attempt, project, state: "settled", ...resource });
+          }
+        });
+      });
+      await inPhase("proof", async () => {
+        let proof;
+        if (step.id === "public-contents") proof = await verifyPublicContents(source);
+        if (step.id === "package-contents") {
+          const parsed = packageProof(stdout);
+          const directory = join(runDirectory, "packages");
+          await verifyRetainedArchives(directory, parsed);
+          packages = { proof: parsed, directory };
+          proof = { ...parsed, directory: relative(output, directory) };
+        }
+        if (step.id === "lambda-artifact") {
+          const parsed = JSON.parse(stdout.trim().split("\n").at(-1));
+          assert.deepEqual(parsed.source, source, "Lambda artifact source differs from the release source");
+          const directory = join(runDirectory, "lambda");
+          const artifact = { sha256: parsed.sha256, files: parsed.files };
+          await verifyRetainedLambda(directory, artifact);
+          lambda = { proof: artifact, directory };
+          proof = { ...artifact, directory: relative(output, directory) };
+        }
+        if (step.id === "lambda-invocation") {
+          await verifyRetainedLambda(lambda.directory, lambda.proof);
+          proof = lambda.proof;
+        }
+        if (step.id === "runtime-verification") proof = await runtimeProof(runDirectory, source, packages.proof);
+        if (step.id === "database-verification") proof = await databaseProof(runDirectory, source, packages.proof);
+        if (step.id === "reference-benchmarks") proof = await benchmarkProof(runDirectory, source, execute);
+        const logs = step.invocation === undefined ? {} : {
+          logSha256: await fileDigest(join(runDirectory, `${step.id}.log`)),
+          stdoutSha256: await fileDigest(join(runDirectory, `${step.id}.stdout`)),
+        };
+        assert.deepEqual(await archiveSource(), source, "Release source changed during verification");
+        await write({ type: "step", state: "passed", id: step.id, attempt, startedAt, completedAt: new Date().toISOString(), proof, ...logs });
+      });
+      executed.push(step.id);
+      process.stdout.write(`[${step.id}] passed\n`);
+    } catch (cause) {
+      await write({ type: "step", state: abortSignal.aborted ? "interrupted" : "failed",
+        id: step.id, attempt, startedAt, completedAt: new Date().toISOString() });
+      throw new Error(`Release check failed: ${step.id}`, { cause });
+    }
+  }
+  abortSignal.throwIfAborted();
+  return { executed, packages, lambda };
+}
+
 async function main() {
   const { values } = parseArgs({ options: { output: { type: "string" }, plan: { type: "boolean" }, resume: { type: "boolean" } } });
   const requested = resolve(values.output ?? "release-evidence");
@@ -380,8 +529,6 @@ async function main() {
     const source = await archiveSource();
     const { attempt, executed, packages: priorPackages, lambda: priorLambda } = values.resume
       ? await priorReleaseProgress(output, ledgerPath, source) : { attempt: 1, executed: [] };
-    let packages = priorPackages;
-    let lambda = priorLambda;
     const runDirectory = join(output, `attempt-${attempt}`);
     await mkdir(runDirectory, { mode: 0o700 });
     const steps = releaseSteps(runDirectory);
@@ -389,138 +536,13 @@ async function main() {
     if (values.resume) await write({ type: "resume", ...source, attempt, executed, startedAt: new Date().toISOString() });
     else await write({ type: "manifest", ...source, runtime: process.version, stages: expectedCoverage, expected: requiredProofs,
       startedAt: new Date().toISOString() });
-    async function execute(id, args, command, extraEnvironment = {}, baseEnvironment = environment) {
-      const log = join(runDirectory, `${id}.log`);
-      const stdout = join(runDirectory, `${id}.stdout`);
-      await writeFile(log, "", { flag: "wx", mode: 0o600 });
-      await writeFile(stdout, "", { flag: "wx", mode: 0o600 });
-      const result = await executeVerificationCommand({
-        command, arguments: args, cwd: root, environment: { ...baseEnvironment, ...extraEnvironment }, abortSignal: abort.signal,
-        onStdout(chunk) { appendFileSync(stdout, chunk); appendFileSync(log, chunk); },
-        onStderr(chunk) { appendFileSync(log, chunk); },
-      });
-      const failed = result.exitCode !== 0 || result.cleanupDiagnostics.length > 0;
-      const contents = await readFile(stdout, "utf8").catch((error) => {
-        if (!failed) throw error;
-        return "";
-      });
-      const observedDelivery = id === "delivery-browser" && publishDeliveryDiagnostics(contents);
-      if (failed) {
-        throw new ReleaseCommandError(`${id} command failed. See ${log}`, result,
-          id === "delivery-browser" && !observedDelivery ? "build" : undefined);
-      }
-      return contents;
-    }
-    for (const step of steps.slice(executed.length)) {
-      abort.signal.throwIfAborted();
-      const startedAt = new Date().toISOString();
-      const exampleDatabases = step.id === "example-integration";
-      const project = ["example-integration", "delivery-postgres", "delivery-mysql"].includes(step.id)
-        ? `reserbase-release-${randomBytes(8).toString("hex")}` : undefined;
-      const scratch = ["package-contents", "lambda-invocation"].includes(step.id)
-        ? join(runDirectory, `${step.id}-scratch`) : undefined;
-      await write({ type: "step", state: "started", id: step.id, attempt, startedAt, stages: step.stages, project, scratch });
-      process.stdout.write(`[${step.id}] started\n`);
-      const inPhase = (phase, operation, managedCleanup) => runReleasePhase({ step: step.id, phase, managedCleanup }, operation);
-      try {
-        let stdout;
-        let ownsScratch = false;
-        let ownsProject = false;
-        await withReleaseCleanup(async () => {
-          await inPhase("setup", async () => {
-            if (step.invocation !== undefined && process.platform === "darwin" && environment.AGENT_BROWSER_EXECUTABLE_PATH === undefined) {
-              await access(chrome);
-              environment.AGENT_BROWSER_EXECUTABLE_PATH = chrome;
-            }
-            if (project !== undefined) {
-              assert(!Object.values(deliveryResources(project)).some(Boolean), "Registered release project already exists");
-              ownsProject = true;
-            }
-            if (scratch !== undefined) {
-              await mkdir(scratch, { mode: 0o700 });
-              ownsScratch = true;
-            }
-          });
-          if (exampleDatabases) {
-            stdout = await withDatabases(["postgres", "mysql"], (resource) => write({
-              type: "resource", id: step.id, attempt, ...resource,
-            }), ({ environment: databaseEnvironment }) => inPhase("command", () => execute(
-              step.id, step.invocation[1], step.invocation[0], databaseEnvironment,
-            ), true), { project, signal: abort.signal });
-          } else if (step.invocation !== undefined) {
-            const args = step.id === "runtime-verification"
-              ? [...step.invocation[1], "--packed-archives", packages.directory] : step.invocation[1];
-            stdout = await inPhase("command", async () => {
-              if (step.id === "lambda-invocation") await verifyRetainedLambda(lambda.directory, lambda.proof);
-              return execute(step.id, args, step.invocation[0], {
-                ...(project === undefined ? {} : { RESERBASE_DELIVERY_PROJECT: project }),
-                ...(step.id === "package-contents" ? {
-                  RESERBASE_PACKAGE_VERIFICATION_ROOT: scratch,
-                  RESERBASE_PACKAGE_ARTIFACTS: join(runDirectory, "packages"),
-                } : {}),
-                ...(step.id === "lambda-invocation" ? { RESERBASE_LAMBDA_ARTIFACT: lambda.directory } : {}),
-              }, step.id === "lambda-invocation" ? lambdaEnvironment(scratch)
-                : step.id === "lambda-artifact" ? lambdaEnvironment(runDirectory) : environment);
-            }, true);
-          }
-        }, async () => {
-          if (!ownsScratch && !ownsProject) return;
-          await inPhase("teardown", async () => {
-            if (ownsScratch) {
-              await rm(scratch, { recursive: true, force: true });
-              assert(!await hasFile(scratch), "Owned release scratch remains after cleanup");
-              await write({ type: "resource", id: step.id, attempt, scratch, state: "removed" });
-            }
-            if (ownsProject) {
-              const resource = await settleDeliveryResources(project, join(runDirectory, `${step.id}.stdout`));
-              if (!exampleDatabases && stdout !== undefined) {
-                assert.equal(resource.closedPorts.length, 1, "Delivery command did not record its database listener");
-              }
-              await write({ type: "resource", id: step.id, attempt, project, state: "settled", ...resource });
-            }
-          });
-        });
-        await inPhase("proof", async () => {
-          let proof;
-          if (step.id === "public-contents") proof = await verifyPublicContents(source);
-          if (step.id === "package-contents") {
-            const parsed = packageProof(stdout);
-            const directory = join(runDirectory, "packages");
-            await verifyRetainedArchives(directory, parsed);
-            packages = { proof: parsed, directory };
-            proof = { ...parsed, directory: relative(output, directory) };
-          }
-          if (step.id === "lambda-artifact") {
-            const parsed = JSON.parse(stdout.trim().split("\n").at(-1));
-            assert.deepEqual(parsed.source, source, "Lambda artifact source differs from the release source");
-            const directory = join(runDirectory, "lambda");
-            const artifact = { sha256: parsed.sha256, files: parsed.files };
-            await verifyRetainedLambda(directory, artifact);
-            lambda = { proof: artifact, directory };
-            proof = { ...artifact, directory: relative(output, directory) };
-          }
-          if (step.id === "lambda-invocation") {
-            await verifyRetainedLambda(lambda.directory, lambda.proof);
-            proof = lambda.proof;
-          }
-          if (step.id === "runtime-verification") proof = await runtimeProof(runDirectory, source, packages.proof);
-          if (step.id === "database-verification") proof = await databaseProof(runDirectory, source, packages.proof);
-          if (step.id === "reference-benchmarks") proof = await benchmarkProof(runDirectory, source, execute);
-          const logs = step.invocation === undefined ? {} : {
-            logSha256: await fileDigest(join(runDirectory, `${step.id}.log`)),
-            stdoutSha256: await fileDigest(join(runDirectory, `${step.id}.stdout`)),
-          };
-          assert.deepEqual(await archiveSource(), source, "Release source changed during verification");
-          await write({ type: "step", state: "passed", id: step.id, attempt, startedAt, completedAt: new Date().toISOString(), proof, ...logs });
-        });
-        executed.push(step.id);
-        process.stdout.write(`[${step.id}] passed\n`);
-      } catch (cause) {
-        await write({ type: "step", state: abort.signal.aborted ? "interrupted" : "failed",
-          id: step.id, attempt, startedAt, completedAt: new Date().toISOString() });
-        throw new Error(`Release check failed: ${step.id}`, { cause });
-      }
-    }
+    const execute = createReleaseExecutor(runDirectory, abort.signal, environment);
+    const completed = await executeReleaseSteps({
+      steps: steps.slice(executed.length), runDirectory, output, source, write, abortSignal: abort.signal, environment,
+      attempt, packages: priorPackages, lambda: priorLambda, execute,
+    });
+    executed.push(...completed.executed);
+    const { packages, lambda } = completed;
     abort.signal.throwIfAborted();
     requireEvidenceKeys(requiredProofs, executed);
     await verifyRetainedArchives(packages.directory, packages.proof);

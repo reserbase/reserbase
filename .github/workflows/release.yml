@@ -5,6 +5,16 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Verification mode
+        type: choice
+        required: true
+        default: full
+        options:
+          - full
+          - delivery-only
+          - serial
 
 permissions:
   contents: read
@@ -14,8 +24,189 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Verify public contents and pack archives
+    if: ${{ github.event.repository.visibility == 'public' && (github.event_name == 'push' || inputs.mode == 'full') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the candidate and its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up the toolchain
+        uses: ./.github/actions/setup
+        with:
+          install-dependencies: 'false'
+
+      - id: storage
+        uses: ./.github/actions/release-directory
+
+      - name: Verify public contents and package archives
+        shell: bash
+        env:
+          RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
+        run: bash .github/scripts/hosted-release.sh prepare "$RELEASE_DIRECTORY"
+
+      - name: Upload prepared archives and receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prepare
+          path: |
+            ${{ steps.storage.outputs.path }}/export/receipt.json
+            ${{ steps.storage.outputs.path }}/export/packages/*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Remove private release files
+        if: ${{ always() && steps.storage.outputs.path != '' }}
+        shell: bash
+        env:
+          RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
+        run: rm -rf -- "$RELEASE_DIRECTORY"
+
   verify:
-    if: ${{ github.event.repository.visibility == 'public' }}
+    name: Verify release (${{ matrix.partition }})
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [runtime, database, applications, benchmark]
+    steps:
+      - name: Check out the candidate and its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up the workspace
+        uses: ./.github/actions/setup
+        with:
+          install-dependencies: ${{ matrix.partition != 'benchmark' }}
+
+      - id: storage
+        uses: ./.github/actions/release-directory
+
+      - name: Download prepared archives and receipt
+        if: ${{ matrix.partition == 'runtime' || matrix.partition == 'database' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prepare
+          path: ${{ steps.storage.outputs.path }}/prepare
+
+      - name: Verify the partition
+        shell: bash
+        env:
+          RELEASE_PARTITION: ${{ matrix.partition }}
+          RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
+        run: bash .github/scripts/hosted-release.sh "$RELEASE_PARTITION" "$RELEASE_DIRECTORY"
+
+      - name: Upload the partition receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.partition }}
+          path: ${{ steps.storage.outputs.path }}/export/receipt.json
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Remove private release files
+        if: ${{ always() && steps.storage.outputs.path != '' }}
+        shell: bash
+        env:
+          RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
+        run: rm -rf -- "$RELEASE_DIRECTORY"
+
+  aggregate:
+    name: Verify complete release coverage
+    needs: [prepare, verify]
+    if: ${{ !cancelled() && github.event.repository.visibility == 'public' && (github.event_name == 'push' || inputs.mode == 'full') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require successful release jobs
+        shell: bash
+        env:
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+        run: |
+          if [[ "$PREPARE_RESULT" != success || "$VERIFY_RESULT" != success ]]; then
+            printf 'Complete release coverage requires successful prepare and partition jobs. Prepare=%s, verify=%s.\n' \
+              "$PREPARE_RESULT" "$VERIFY_RESULT" >&2
+            exit 1
+          fi
+
+      - name: Check out the candidate and its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up the toolchain
+        uses: ./.github/actions/setup
+        with:
+          install-dependencies: 'false'
+
+      - id: storage
+        uses: ./.github/actions/release-directory
+
+      - name: Download prepare receipt and archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prepare
+          path: ${{ steps.storage.outputs.path }}/input/prepare
+
+      - name: Download runtime receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: runtime
+          path: ${{ steps.storage.outputs.path }}/input/runtime
+
+      - name: Download database receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: database
+          path: ${{ steps.storage.outputs.path }}/input/database
+
+      - name: Download applications receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: applications
+          path: ${{ steps.storage.outputs.path }}/input/applications
+
+      - name: Download benchmark receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmark
+          path: ${{ steps.storage.outputs.path }}/input/benchmark
+
+      - name: Verify the release receipts
+        shell: bash
+        env:
+          RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
+        run: bash .github/scripts/hosted-release.sh aggregate "$RELEASE_DIRECTORY"
+
+      - name: Upload the complete coverage receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: ${{ steps.storage.outputs.path }}/export/receipt.json
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Remove private release files
+        if: ${{ always() && steps.storage.outputs.path != '' }}
+        shell: bash
+        env:
+          RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
+        run: rm -rf -- "$RELEASE_DIRECTORY"
+
+  manual:
+    name: ${{ inputs.mode == 'serial' && 'Serial release verification' || 'Delivery diagnostics only' }}
+    if: ${{ github.event.repository.visibility == 'public' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'delivery-only' || inputs.mode == 'serial') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -28,51 +219,19 @@ jobs:
       - name: Set up the workspace
         uses: ./.github/actions/setup
 
-      - name: Verify the release candidate
+      - id: storage
+        uses: ./.github/actions/release-directory
+
+      - name: Run the selected verification
         shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          docker compose version
-          test "$(docker info --format '{{.CgroupVersion}}')" = 2
-          test -x /usr/bin/google-chrome
+        env:
+          RELEASE_MODE: ${{ inputs.mode == 'serial' && 'serial' || 'delivery' }}
+          RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
+        run: bash .github/scripts/hosted-release.sh "$RELEASE_MODE" "$RELEASE_DIRECTORY"
 
-          release_directory="$(mktemp -d /tmp/reserbase-release.XXXXXX)"
-          socket_directory=''
-          trap 'rm -rf -- "$release_directory" "${socket_directory:-}"' EXIT
-          socket_directory="$(mktemp -d /tmp/rb.XXXXXX)"
-          mkdir "$release_directory/bin" "$release_directory/tmp"
-
-          browser_cli="$release_directory/agent-browser-linux-x64"
-          curl --fail --silent --show-error --location --proto '=https' \
-            --output "$browser_cli" \
-            https://github.com/vercel-labs/agent-browser/releases/download/v0.38.1/agent-browser-linux-x64
-          printf '%s  %s\n' '5100149a1903211c889de4e545bf36d90803740cea4f99aa22651649f9205ea1' "$browser_cli" |
-            sha256sum --check --status
-
-          # agent-browser 0.38.1 automatically disables the Chrome sandbox when CI is set.
-          cat > "$release_directory/bin/agent-browser" <<'AGENT_BROWSER'
-          #!/bin/sh
-          exec env -u CI "$(dirname "$0")/../agent-browser-linux-x64" "$@"
-          AGENT_BROWSER
-          cat > "$release_directory/bin/chrome" <<'CHROME'
-          #!/bin/sh
-          for arg do
-            case "$arg" in
-              --no-sandbox|--no-sandbox=*|-no-sandbox|-no-sandbox=*)
-                echo 'Chrome sandbox is required for release verification.' >&2
-                exit 1
-                ;;
-            esac
-          done
-          exec /usr/bin/google-chrome "$@"
-          CHROME
-          chmod 700 "$browser_cli" "$release_directory/bin/agent-browser" "$release_directory/bin/chrome"
-
-          export PATH="$release_directory/bin:$PATH"
-          export TMPDIR="$release_directory/tmp"
-          export AGENT_BROWSER_EXECUTABLE_PATH="$release_directory/bin/chrome"
-          export AGENT_BROWSER_SOCKET_DIR="$socket_directory"
-          test "$(agent-browser --version)" = 'agent-browser 0.38.1'
-
-          pnpm verify:release --output "$release_directory/evidence"
+      - name: Remove private release files
+        if: ${{ always() && steps.storage.outputs.path != '' }}
+        shell: bash
+        env:
+          RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
+        run: rm -rf -- "$RELEASE_DIRECTORY"

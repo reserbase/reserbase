@@ -6,8 +6,9 @@ Use major versions for incompatible public changes, minor versions for compatibl
 
 Evaluate the release from its exact source. Verify the database matrix, current and minimum runtime, representative apps, browser and protocol behavior, and benchmark inputs and results. The release gate installs the same package archives into clean downstream hosts on the current runtime and Node.js 22.24.0. SDK verification compares the candidate OpenAPI contract against the retained previous public contract. Update that baseline only after reviewing compatibility and versioning evidence.
 
+The full gate includes package verification. Use `pnpm verify:package-contents` on its own to investigate packaging issues. Run concurrent verification commands in separate checkouts because builds replace local `dist` and `.next` directories.
+
 ```sh
-pnpm verify:package-contents
 evidence_parent="$(mktemp -d "${TMPDIR:-/tmp}/reserbase-release.XXXXXX")"
 pnpm verify:release --output "$evidence_parent/evidence"
 ```
@@ -26,9 +27,17 @@ For a GitHub release, tag the verified commit, attach the twelve verified archiv
 
 Jobs run only when the repository is public. They use standard Ubuntu 24.04 runners with read-only repository access.
 
-- [CI](.github/workflows/ci.yml) builds the workspace and runs type checks, unit tests, and package boundary checks on pushes to `main` and pull requests targeting `main`. Pushes to `main` also run integration tests on PostgreSQL, MySQL, and SQLite.
+- [CI](.github/workflows/ci.yml) checks public documentation, links and the README image when all changed paths appear in the [documentation list](scripts/ci-scope.mjs). Other changes and uncertain comparisons run workspace builds, type checks, unit tests and package boundary checks. Full runs on pushes to `main` also test PostgreSQL, MySQL and SQLite.
 - [Dependency audits](.github/workflows/security.yml) check production dependencies and the full workspace weekly, on demand, and when dependency inputs change in a push or pull request to `main`.
-- [Release verification](.github/workflows/release.yml) runs the full release gate on demand and when a tag matching `v*` is pushed.
+- [Release verification](.github/workflows/release.yml) runs in `full` mode on demand and when a tag matching `v*` is pushed.
 - The standalone [reference benchmark](.github/workflows/benchmark.yml) runs on demand.
 
-These workflows do not publish packages. Release verification removes temporary evidence and archives when the job ends. Before authorizing publication, run the release gate independently and retain its evidence as described above.
+### Release verification modes
+
+`full` checks the public source and packs the twelve archives once. Four independent jobs verify the runtimes, database matrix, applications and reference benchmarks. The application job checks the delivery browser flows first. The runtime and database jobs check the downloaded package set against the preparation receipt. The final job requires successful jobs and matching evidence for all 17 checks.
+
+On failure, inspect the step, phase and case identifier in the job log. Rerun failed jobs within the same workflow run to retain successful results. Start a full run if the prepared archives or receipts have expired, or if the source has changed.
+
+For manual runs, `delivery-only` builds the reference host and diagnoses the delivery browser flows without producing a release result. Use `serial` to run the complete local sequence on a single hosted runner.
+
+Full runs upload the prepared archives and verification receipts as workflow artifacts. Treat those files as public. Raw logs, browser state, databases and Lambda output stay in temporary job storage. The workflows never publish a release or update a registry. Before publication, run the independent release gate above and retain its evidence.
