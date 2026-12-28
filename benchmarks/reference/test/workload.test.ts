@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { createBenchmarkResult } from "../report.js";
+import { waitForDispatch } from "../dispatch.js";
 import { validateBenchmarkResult, type BenchmarkInput } from "../validate-result.js";
 
 function measuredInput(engine: BenchmarkInput["engine"] = "postgres"): BenchmarkInput {
@@ -63,6 +64,20 @@ function measuredInput(engine: BenchmarkInput["engine"] = "postgres"): Benchmark
   return input;
 }
 
+test("early timers cannot dispatch requests ahead of the monotonic deadline", async () => {
+  const waits: number[] = [];
+  let now = 0;
+  const sleep = async (ms: number) => {
+    waits.push(ms);
+    now += ms - (waits.length === 1 ? 2 : 0);
+  };
+  await waitForDispatch(10.5, () => now, sleep);
+  expect(waits).toEqual([11, 2]);
+  expect(now).toBeGreaterThanOrEqual(10.5);
+  await waitForDispatch(5, () => now, sleep);
+  expect(waits).toHaveLength(2);
+});
+
 describe("reference workload report", () => {
   test("recomputes the complete schedule, conflict counts and measured percentiles", () => {
     const result = createBenchmarkResult(measuredInput());
@@ -84,6 +99,9 @@ describe("reference workload report", () => {
     delayed.samples[0]!.dispatchOffsetMs += 2000;
     delayed.samples[0]!.completedOffsetMs += 2000;
     expect(() => createBenchmarkResult(delayed)).toThrow(/dispatch/i);
+    const early = measuredInput();
+    early.samples[0]!.dispatchOffsetMs = -1.5;
+    expect(() => createBenchmarkResult(early)).toThrow(/dispatch/i);
   });
 
   test("requires ten overlapping attempts and independently committed capacity-one state", () => {

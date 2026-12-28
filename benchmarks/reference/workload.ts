@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createWriteStream } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { setTimeout as delay } from "node:timers/promises";
+import { waitForDispatch } from "./dispatch.ts";
 
 import {
   createBenchmarkDataSource,
@@ -158,8 +158,7 @@ async function runWorkload(config: Config, dataset: BenchmarkDataset, origin: st
         "content-type": "application/json", "idempotency-key": `benchmark-booking-${plan.seq}`,
       }),
     };
-    const remainder = start + plan.scheduledOffsetMs - performance.now();
-    if (remainder > 0) await delay(Math.ceil(remainder));
+    await waitForDispatch(start + plan.scheduledOffsetMs);
     const dispatchOffsetMs = performance.now() - start;
     let status = 0;
     let errorCode: string | undefined;
