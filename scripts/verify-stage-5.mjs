@@ -53,6 +53,14 @@ export const STAGE_5_1_REQUIRED_BROWSER_CASE_IDS = Object.freeze([
   "READ-ONLY-DEAD-LETTER",
 ]);
 
+export function webhookTestSubmission(form, subscriptionId) {
+  return [
+    ["focus", `${form} button[type="submit"]`],
+    ["press", "Enter"],
+    ["wait", "--fn", webhookTestResultExpression(subscriptionId)],
+  ];
+}
+
 export function webhookTestResultExpression(subscriptionId) {
   return `(() => {
     const node = document.querySelector("pre[aria-label]:not([data-reserbase-one-time-secret])");

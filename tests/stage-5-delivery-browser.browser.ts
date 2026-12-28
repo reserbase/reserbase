@@ -17,6 +17,7 @@ import { reportDeliveryBrowserObservation, runReleasePhase } from "../scripts/re
 import {
   STAGE_5_1_REQUIRED_BROWSER_CASE_IDS,
   webhookTestResultExpression,
+  webhookTestSubmission,
 } from "../scripts/verify-stage-5.mjs";
 import {
   STAGE_5_DELIVERY_BROWSER_FIXTURE,
@@ -63,14 +64,17 @@ function fillForm(
   commands: BrowserCommand[],
   operationId: string,
   values: Readonly<Record<string, string>>,
-  waitFor: BrowserCommand = ["wait", "500"],
 ) {
   const form = formSelector(operationId);
   commands.push(["wait", form]);
   for (const [name, value] of Object.entries(values)) {
     commands.push(["fill", `${form} [name="${name}"]`, value]);
   }
-  commands.push(["click", `${form} button[type="submit"]`], waitFor);
+  if (operationId === "webhookSubscription.test") {
+    commands.push(...webhookTestSubmission(form, values.subscriptionId));
+  } else {
+    commands.push(["click", `${form} button[type="submit"]`], ["wait", "500"]);
+  }
 }
 
 function fillQuery(
@@ -248,7 +252,7 @@ function createBrowserCommands(input: Readonly<{
   const testResult = webhookTestResultExpression(fixture.webhookSubscriptionId);
   fillForm(commands, "webhookSubscription.test", {
     subscriptionId: fixture.webhookSubscriptionId,
-  }, ["wait", "--fn", testResult]);
+  });
   check("WEBHOOK-TEST", testResult);
   fillForm(commands, "webhookSubscription.disable", {
     subscriptionId: fixture.webhookSubscriptionId,

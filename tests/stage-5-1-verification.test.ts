@@ -8,9 +8,18 @@ import {
   STAGE_5_1_REQUIRED_BROWSER_CASE_IDS,
   STAGE_5_1_REQUIRED_REFERENCE_TEST_FILES,
   webhookTestResultExpression,
+  webhookTestSubmission,
 } from "../scripts/verify-stage-5.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
+
+test("the webhook test activates its own submit button once and waits for the matching result", () => {
+  expect(webhookTestSubmission("form#test", "expected")).toEqual([
+    ["focus", "form#test button[type=\"submit\"]"],
+    ["press", "Enter"],
+    ["wait", "--fn", webhookTestResultExpression("expected")],
+  ]);
+});
 
 test("webhook test waits for the matching public result across renders", () => {
   const expression = webhookTestResultExpression("expected");
