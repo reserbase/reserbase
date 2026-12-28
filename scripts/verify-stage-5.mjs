@@ -53,6 +53,16 @@ export const STAGE_5_1_REQUIRED_BROWSER_CASE_IDS = Object.freeze([
   "READ-ONLY-DEAD-LETTER",
 ]);
 
+export function webhookTestResultExpression(subscriptionId) {
+  return `(() => {
+    const node = document.querySelector("pre[aria-label]:not([data-reserbase-one-time-secret])");
+    if (!node) return false;
+    const result = JSON.parse(node.innerText);
+    return result?.subscriptionId === ${JSON.stringify(subscriptionId)}
+      && typeof result.eventId === "string" && result.eventId.length > 0;
+  })()`;
+}
+
 function run(label, command, arguments_, options = {}) {
   process.stdout.write(`[Stage 5] ${label}\n`);
   execFileSync(command, arguments_, {

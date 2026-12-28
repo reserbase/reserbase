@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { reportDeliveryBrowserObservation, runReleasePhase } from "../scripts/release-diagnostics.mjs";
 import {
   STAGE_5_1_REQUIRED_BROWSER_CASE_IDS,
+  webhookTestResultExpression,
 } from "../scripts/verify-stage-5.mjs";
 import {
   STAGE_5_DELIVERY_BROWSER_FIXTURE,
@@ -62,13 +63,14 @@ function fillForm(
   commands: BrowserCommand[],
   operationId: string,
   values: Readonly<Record<string, string>>,
+  waitFor: BrowserCommand = ["wait", "500"],
 ) {
   const form = formSelector(operationId);
   commands.push(["wait", form]);
   for (const [name, value] of Object.entries(values)) {
     commands.push(["fill", `${form} [name="${name}"]`, value]);
   }
-  commands.push(["click", `${form} button[type="submit"]`], ["wait", "500"]);
+  commands.push(["click", `${form} button[type="submit"]`], waitFor);
 }
 
 function fillQuery(
@@ -243,13 +245,11 @@ function createBrowserCommands(input: Readonly<{
     "WEBHOOK-ROTATE-SECRET-SAFE",
     "!document.body.innerText.includes(sessionStorage.getItem('stage5CreateSecret') ?? '__missing__') && !document.body.innerText.includes(sessionStorage.getItem('stage5RotateSecret') ?? '__missing__') && document.querySelector('[data-reserbase-one-time-secret]') === null",
   );
+  const testResult = webhookTestResultExpression(fixture.webhookSubscriptionId);
   fillForm(commands, "webhookSubscription.test", {
     subscriptionId: fixture.webhookSubscriptionId,
-  });
-  check(
-    "WEBHOOK-TEST",
-    `document.body.innerText.includes(${JSON.stringify(fixture.webhookSubscriptionId)}) && document.body.innerText.includes('"eventId"')`,
-  );
+  }, ["wait", "--fn", testResult]);
+  check("WEBHOOK-TEST", testResult);
   fillForm(commands, "webhookSubscription.disable", {
     subscriptionId: fixture.webhookSubscriptionId,
   });

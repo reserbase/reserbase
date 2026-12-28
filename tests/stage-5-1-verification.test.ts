@@ -1,14 +1,37 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 
 import { describe, expect, test } from "vitest";
 
 import {
   STAGE_5_1_REQUIRED_BROWSER_CASE_IDS,
   STAGE_5_1_REQUIRED_REFERENCE_TEST_FILES,
+  webhookTestResultExpression,
 } from "../scripts/verify-stage-5.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
+
+test("webhook test waits for the matching public result across renders", () => {
+  const expression = webhookTestResultExpression("expected");
+  let result: string | undefined;
+  const document = {
+    querySelector(selector: string) {
+      expect(selector).toBe("pre[aria-label]:not([data-reserbase-one-time-secret])");
+      return result === undefined ? null : { innerText: result };
+    },
+  };
+  const ready = () => runInNewContext(expression, { document });
+  expect(ready()).toBe(false);
+  result = JSON.stringify({ subscriptionId: "expected", state: "ACTIVE" });
+  expect(ready()).toBe(false);
+  result = JSON.stringify({ subscriptionId: "other", eventId: "a".repeat(64) });
+  expect(ready()).toBe(false);
+  result = JSON.stringify({ subscriptionId: "expected", eventId: "" });
+  expect(ready()).toBe(false);
+  result = JSON.stringify({ subscriptionId: "expected", eventId: "a".repeat(64) });
+  expect(ready()).toBe(true);
+});
 
 const requiredReferenceTestFiles = Object.freeze([
   "test/operation-composition.test.ts",
