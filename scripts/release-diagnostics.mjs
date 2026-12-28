@@ -33,6 +33,15 @@ function stdout(line) {
   process.stdout.write(line);
 }
 
+export function publishBenchmarkFailure(output, write = stdout) {
+  for (const line of output.split("\n")) {
+    if (/^benchmark-failure:setup:(snapshot|image|install|build)$/u.test(line)
+      || /^benchmark-failure:(postgres|mysql):(database|seed|readiness|workload|resources|cleanup|validation|read-p95|write-p95|dispatch|burst)$/u.test(line)) {
+      write(line + "\n");
+    }
+  }
+}
+
 export function publishDeliveryDiagnostics(output, write = stdout) {
   let observed = false;
   for (const line of output.split("\n")) {

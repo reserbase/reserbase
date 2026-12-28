@@ -11,6 +11,7 @@ import { archiveSource } from "./verify-representative-scenarios.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const benchmarks = "benchmarks/reference";
+let stage = "setup:snapshot";
 const signal = new AbortController();
 for (const event of ["SIGINT", "SIGTERM"]) {
   process.on(event, () => signal.abort(new Error(event)));
@@ -143,6 +144,7 @@ function cleanupFixtures(owner) {
 }
 
 async function benchmark(engine, context) {
+  stage = `${engine}:database`;
   const { source, workspace, output, image, hostInfo, anchorDate } = context;
   const configPath = join(workspace, benchmarks, `${engine}.config.json`);
   const config = JSON.parse(await readFile(configPath));
@@ -197,7 +199,9 @@ async function benchmark(engine, context) {
     };
     const execute = (script, ...args) => run(process.execPath, ["--experimental-strip-types", join(benchmarks, script), ...args],
       { cwd: workspace, env, log: join(output, `${engine}-${script}.log`) });
+    stage = `${engine}:seed`;
     await execute("dataset.ts", "seed", configPath);
+    stage = `${engine}:readiness`;
     await writeEnv({
       ...variables,
       RESERBASE_DATABASE_URL: url("database", config.port),
@@ -216,7 +220,9 @@ async function benchmark(engine, context) {
       await response.body?.cancel();
       return response.ok;
     }, "Museum production readiness did not pass");
+    stage = `${engine}:workload`;
     await execute("workload.ts", configPath);
+    stage = `${engine}:resources`;
     const workload = JSON.parse(await readFile(measuredFile, "utf8"));
     const meta = JSON.parse(docker("exec", app, "node", "-p",
       "JSON.stringify({node:process.version,abi:process.versions.modules,next:require('next/package.json').version,production:process.env.NODE_ENV==='production'})"));
@@ -261,6 +267,7 @@ async function benchmark(engine, context) {
         await writeFile(join(output, `${engine}-app-error.log`), logs.replaceAll(password, "[redacted]").replaceAll(key, "[redacted]"), { mode: 0o600 });
       } catch { /* The application may not have started. */ }
     }
+    if (raw !== undefined) stage = `${engine}:cleanup`;
     cleanup = cleanupFixtures(owner);
     await rm(secrets, { force: true });
   }
@@ -271,10 +278,19 @@ async function benchmark(engine, context) {
   const rawFile = join(output, `${engine}-raw.json`);
   await writeFile(rawFile, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 });
   console.log(`${engine} evidence: ${rawFile}`);
-  await run(process.execPath, ["--experimental-strip-types", join(benchmarks, "report.ts"),
-    "record", rawFile, join(output, `${engine}-result.json`)], {
-    cwd: workspace, log: join(output, `${engine}-validation.log`),
-  });
+  stage = `${engine}:validation`;
+  const log = join(output, `${engine}-validation.log`);
+  try {
+    await run(process.execPath, ["--experimental-strip-types", join(benchmarks, "report.ts"),
+      "record", rawFile, join(output, `${engine}-result.json`)], { cwd: workspace, log });
+  } catch (error) {
+    const reason = await readFile(log, "utf8").catch(() => "");
+    if (reason.includes("PostgreSQL read p95 is")) stage = `${engine}:read-p95`;
+    if (reason.includes("PostgreSQL write p95 is")) stage = `${engine}:write-p95`;
+    if (reason.includes("Dispatch timing did not follow")) stage = `${engine}:dispatch`;
+    if (reason.includes("Ten booking attempts must overlap")) stage = `${engine}:burst`;
+    throw error;
+  }
 }
 
 async function main() {
@@ -298,10 +314,13 @@ async function main() {
         key === "" ? { cpus: value.NCPU, memoryBytes: value.MemTotal, cgroupVersion: value.CgroupVersion,
           version: value.ServerVersion, os: value.OperatingSystem, architecture: value.Architecture } : value),
     };
+    stage = "setup:image";
     await run("docker", ["build", "--file", join(snapshot, benchmarks, "Dockerfile"), "--tag", image, snapshot],
       { cwd: scratch, log: join(output, "docker-build.log") });
     const workspace = snapshot;
+    stage = "setup:install";
     await run("pnpm", ["install", "--frozen-lockfile"], { cwd: workspace, log: join(output, "install.log") });
+    stage = "setup:build";
     await run("pnpm", ["--filter", "@reserbase/reference-benchmark^...", "build"], { cwd: workspace, log: join(output, "build.log") });
     for (const engine of requested.length === 0 ? ["postgres", "mysql"] : requested) {
       await benchmark(engine, { source, workspace, output, image, hostInfo, anchorDate });
@@ -316,6 +335,7 @@ async function main() {
 }
 
 main().catch((error) => {
+  process.stdout.write(`benchmark-failure:${stage}\n`);
   process.stderr.write(`${error.message}\n`);
   process.exitCode = 1;
 });

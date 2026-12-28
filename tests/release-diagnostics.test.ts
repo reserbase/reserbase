@@ -6,6 +6,7 @@ import { expect, test } from "vitest";
 import { assertSQLiteDeploymentDocumentation } from "../scripts/sqlite-release-documentation.mjs";
 import {
   ReleaseCommandError,
+  publishBenchmarkFailure,
   publishDeliveryDiagnostics,
   reportDeliveryBrowserObservation,
   runReleasePhase,
@@ -13,6 +14,16 @@ import {
 } from "../scripts/release-diagnostics.mjs";
 
 const fakeSecret = "secret-test-session-token";
+
+test("only known benchmark stages reach the public failure log", () => {
+  const records: string[] = [];
+  publishBenchmarkFailure([
+    fakeSecret, "benchmark-failure:postgres:validation",
+    "benchmark-failure:mysql:workload " + fakeSecret,
+    "benchmark-failure:postgres:" + fakeSecret, "benchmark-failure:other:workload",
+  ].join("\n"), (line: string) => records.push(line));
+  expect(records).toEqual(["benchmark-failure:postgres:validation\n"]);
+});
 
 test("the SQLite deployment check requires README single-node wording", async () => {
   const directory = await mkdtemp(join(tmpdir(), "reserbase-sqlite-documentation-"));

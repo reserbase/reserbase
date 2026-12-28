@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 import { archiveSource, assertClosed, withDatabases } from "./verify-representative-scenarios.mjs";
 import { executeVerificationCommand } from "./verification-process.mjs";
 import { lambdaArtifactProof, lambdaEnvironment, privateOutputDirectory } from "./build-reference-lambda.mjs";
-import { publishDeliveryDiagnostics, ReleaseCommandError, releaseStepIds, runReleasePhase, withReleaseCleanup } from "./release-diagnostics.mjs";
+import { publishBenchmarkFailure, publishDeliveryDiagnostics, ReleaseCommandError, releaseStepIds, runReleasePhase, withReleaseCleanup } from "./release-diagnostics.mjs";
 import { assertSQLiteDeploymentDocumentation } from "./sqlite-release-documentation.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -441,6 +441,7 @@ export function createReleaseExecutor(runDirectory, abortSignal, environment) {
     });
     const observedDelivery = id === "delivery-browser" && publishDeliveryDiagnostics(contents);
     if (failed) {
+      if (id === "reference-benchmarks") publishBenchmarkFailure(contents);
       throw new ReleaseCommandError(`${id} command failed. See ${log}`, result,
         id === "delivery-browser" && !observedDelivery ? "build" : undefined);
     }
