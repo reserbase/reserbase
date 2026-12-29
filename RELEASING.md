@@ -25,29 +25,48 @@ If verification stops after writing its manifest, keep the evidence directory an
 
 The completed receipt records the archive directory relative to the evidence directory. Inspect those archives and verify their SHA-256 digests against the package receipt before authorizing publication of those files. A repack requires its own digest comparison.
 
-For a GitHub release, tag the verified commit, attach the twelve verified archives and a `SHA256SUMS` file, and check the downloads against the receipt. Publishing to a package registry requires registry credentials and separate authorization.
+For a GitHub release, tag the verified commit, attach the twelve verified archives and a `SHA256SUMS` file, and check the downloads against the receipt. The npm release requires separate maintainer approval.
 
-## Prepare an npm release
+## Stage an npm release
 
-Use the exact archives listed in the completed release receipt. A GitHub organization and an npm scope have separate permissions. Check `npm whoami --registry=https://registry.npmjs.org/` and confirm permission to create public packages under `@reserbase`. For existing names, confirm write access and check the target version with `npm view`. An anonymous 404 does not establish ownership.
+Create the GitHub environment `npm-stage` in `reserbase/reserbase`. Under **Deployment branches and tags**, allow only tags matching `v*`. Restrict creation of release tags to maintainers. For each public package, configure an [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) with the following settings.
 
-Set `PACKS_DIR` to the verified archive directory and run the following rehearsal outside the workspace. It stops on the first missing archive or failed dry run. The sequence places runtime dependencies before their consumers.
+| Field | Value |
+| --- | --- |
+| Provider | GitHub Actions |
+| Organization or user | `reserbase` |
+| Repository | `reserbase` |
+| Workflow filename | `release.yml` |
+| Environment | `npm-stage` |
+| Allowed actions | Only `npm stage publish`. Leave direct publishing and dist-tag management disabled. |
+
+Configure the publisher close to the first release. npm expires a new configuration if it does not validate within two days. Check the deadline on each package. Recreate expired entries before the next release.
+
+A new stable tag such as `v1.2.3` must match all twelve package versions. After all 17 checks pass, the `npm-stage` job downloads the original preparation artifact, checks its receipt against the aggregate job output and verifies every archive digest before submission. Only this job requests GitHub OIDC credentials. It submits the archives for public access under `latest` without a stored npm token. Manual runs and prerelease tags do not submit packages.
+
+In npm account settings, open **Staged Packages**. Wait for validation to finish and review all twelve names, versions, tags and archive checksums. Approve the release with two-factor authentication using the [npm approval flow](https://docs.npmjs.com/staged-publishing/). If submission stops partway through, inspect the pending versions before retrying. Do not approve an incomplete set or rebuild the archives. Resolve any conflicts before rerunning the failed job.
+
+### Rehearse the archives locally
+
+Use the exact archives listed in the completed release receipt. Check the target version with `npm view` before tagging. An anonymous 404 does not establish ownership.
+
+Use npm 11.21.3 for the rehearsal. Set `PACKS_DIR` to the verified archive directory and `RELEASE_VERSION` to the package version without the leading `v`. Run the following outside the workspace. It stops on the first missing archive or failed dry run. The sequence places runtime dependencies before their consumers.
 
 ```sh
 (
   set -eu
   cd "${PACKS_DIR:?Set PACKS_DIR to the verified archive directory}"
-  version=0.1.1
+  version="${RELEASE_VERSION:?Set RELEASE_VERSION to the package version}"
   for name in core sdk testing auth caldav notifications payments typeorm admin server cli next; do
     archive="./reserbase-$name-$version.tgz"
     test -f "$archive"
-    npm publish "$archive" --dry-run --ignore-scripts --access public \
+    npm stage publish "$archive" --dry-run --ignore-scripts --access public \
       --registry=https://registry.npmjs.org/ --json
   done
 )
 ```
 
-Record the reported package IDs and SHA-512 integrity values. A dry run does not test registry write access. After approval, publish each verified tarball in the same order with the approved distribution tag. Confirm its `dist.integrity` against the rehearsal before proceeding. If publication stops, compare the versions already on npm with the receipt before continuing. Stop on any mismatch. Never rebuild files for an existing name and version.
+Record the reported package IDs and SHA-512 integrity values. A dry run does not test registry write access. After approval, confirm each published `dist.integrity` against the rehearsal. If publication stops, compare the versions already on npm with the receipt before continuing. Stop on any mismatch. Never rebuild files for an existing name and version.
 
 After all twelve packages are visible, repeat the [registry installation](INSTALLATION.md#install-from-the-npm-registry) in a clean host without workspace links or local overrides. Check `npm ls` and run the CLI preview before announcing the release.
 
@@ -90,4 +109,4 @@ On failure, inspect the step, phase and case identifier in the job log. Rerun fa
 
 For manual runs, `delivery-only` builds the reference host and diagnoses the delivery browser flows without producing a release result. Use `serial` to run the complete local sequence on a single hosted runner.
 
-Full runs upload the prepared archives and verification receipts as workflow artifacts. Treat those files as public. Raw logs, browser state, databases and Lambda output stay in temporary job storage. The workflows never publish a release or update a registry. Before publication, run the independent release gate above and retain its evidence.
+Full runs upload the prepared archives and verification receipts as workflow artifacts. Treat those files as public. Raw logs, browser state, databases and Lambda output stay in temporary job storage. The workflow leaves [npm approval](#stage-an-npm-release) and GitHub release creation to maintainers.

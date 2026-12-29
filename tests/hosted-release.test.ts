@@ -238,3 +238,59 @@ test("rejects an unsafe receipt field or a substituted Lambda invocation", async
   await writeReceipt("applications", { steps });
   await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/lambda artifact/i);
 });
+
+const tagEvent = {
+  GITHUB_EVENT_NAME: "push",
+  GITHUB_REPOSITORY: "reserbase/reserbase",
+  GITHUB_REF: "refs/tags/v0.1.1",
+};
+
+test("stages only the verified archives in dependency order after aggregation", async () => {
+  const { stageHostedPackages } = await import("../scripts/hosted-release.mjs");
+  const summary = await aggregateHostedReceipts(input, context);
+  const calls: string[][] = [];
+  await stageHostedPackages(join(input, "prepare"), context, {
+    ...tagEvent, PREPARATION_SHA256: summary.receipts.prepare,
+  }, (args: string[]) => { calls.push(args); });
+  const order = ["core", "sdk", "testing", "auth", "caldav", "notifications", "payments", "typeorm", "admin", "server", "cli", "next"];
+  expect(calls).toEqual(order.map((name) => [
+    "stage", "publish", join(input, "prepare", "packages", `reserbase-${name}-0.1.1.tgz`),
+    "--access=public", "--tag=latest", "--ignore-scripts", "--registry=https://registry.npmjs.org/",
+  ]));
+});
+
+test.each([
+  { GITHUB_EVENT_NAME: "workflow_dispatch" },
+  { GITHUB_REPOSITORY: "fork/reserbase" },
+  { GITHUB_REF: "refs/heads/v0.1.1" },
+  { GITHUB_REF: "refs/tags/v0.1.1-rc.1" },
+  { GITHUB_REF: "refs/tags/v0.1.2" },
+  { PREPARATION_SHA256: "" },
+  { PREPARATION_SHA256: digest("wrong receipt") },
+])("rejects incompatible npm staging context %j before sending any files", async (update) => {
+  const { stageHostedPackages } = await import("../scripts/hosted-release.mjs");
+  let calls = 0;
+  await expect(stageHostedPackages(join(input, "prepare"), context, {
+    ...tagEvent, PREPARATION_SHA256: preparationSha256, ...update,
+  }, () => { calls++; })).rejects.toThrow();
+  expect(calls).toBe(0);
+});
+
+test("checks the entire archive set before the first upload", async () => {
+  const { stageHostedPackages } = await import("../scripts/hosted-release.mjs");
+  await writeFile(join(input, "prepare", "packages", "reserbase-next-0.1.1.tgz"), "changed");
+  let calls = 0;
+  await expect(stageHostedPackages(join(input, "prepare"), context, {
+    ...tagEvent, PREPARATION_SHA256: preparationSha256,
+  }, () => { calls++; })).rejects.toThrow(/digest changed/);
+  expect(calls).toBe(0);
+});
+
+test("stops staging on the first npm error", async () => {
+  const { stageHostedPackages } = await import("../scripts/hosted-release.mjs");
+  let calls = 0;
+  await expect(stageHostedPackages(join(input, "prepare"), context, {
+    ...tagEvent, PREPARATION_SHA256: preparationSha256,
+  }, () => { if (++calls === 2) throw new Error("registry refused"); })).rejects.toThrow("registry refused");
+  expect(calls).toBe(2);
+});

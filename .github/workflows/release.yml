@@ -123,6 +123,8 @@ jobs:
   aggregate:
     name: Verify complete release coverage
     needs: [prepare, verify]
+    outputs:
+      preparation_sha256: ${{ steps.coverage.outputs.preparation_sha256 }}
     if: ${{ !cancelled() && github.event.repository.visibility == 'public' && (github.event_name == 'push' || inputs.mode == 'full') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -161,6 +163,7 @@ jobs:
           merge-multiple: false
 
       - name: Verify the release receipts
+        id: coverage
         shell: bash
         env:
           RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
@@ -173,6 +176,56 @@ jobs:
           path: ${{ steps.storage.outputs.path }}/export/receipt.json
           if-no-files-found: error
           overwrite: true
+
+      - name: Remove private release files
+        if: ${{ always() && steps.storage.outputs.path != '' }}
+        shell: bash
+        env:
+          RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
+        run: rm -rf -- "$RELEASE_DIRECTORY"
+
+  npm-stage:
+    name: Stage verified archives for npm approval
+    needs: aggregate
+    if: >-
+      github.repository == 'reserbase/reserbase' && github.event.repository.visibility == 'public' &&
+      github.event_name == 'push' && github.event.created && github.ref_type == 'tag' &&
+      startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-') && !contains(github.ref_name, '+')
+    runs-on: ubuntu-24.04
+    environment: npm-stage
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 15
+    steps:
+      - name: Check out the verified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up the verification toolchain
+        uses: ./.github/actions/setup
+        with:
+          install-dependencies: 'false'
+
+      - name: Install the staging CLI
+        run: npm install --global npm@11.21.3 --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+
+      - id: storage
+        uses: ./.github/actions/release-directory
+
+      - name: Download the verified preparation
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prepare
+          path: ${{ steps.storage.outputs.path }}/prepare
+
+      - name: Verify archive digests and submit for npm approval
+        env:
+          PREPARATION_SHA256: ${{ needs.aggregate.outputs.preparation_sha256 }}
+          RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
+        run: node scripts/hosted-release.mjs npm-stage --input "$RELEASE_DIRECTORY/prepare"
 
       - name: Remove private release files
         if: ${{ always() && steps.storage.outputs.path != '' }}

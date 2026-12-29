@@ -217,6 +217,27 @@ async function readPreparation(input, context) {
   return { receipt, sha256, packages: { proof, directory } };
 }
 
+export async function stageHostedPackages(input, context, env, stage) {
+  assert(env.GITHUB_EVENT_NAME === "push" && env.GITHUB_REPOSITORY === "reserbase/reserbase"
+    && /^refs\/tags\/v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.test(env.GITHUB_REF),
+  "npm staging requires a stable release tag in reserbase/reserbase");
+  const { sha256, packages } = await readPreparation(input, context);
+  assert(sha256 === env.PREPARATION_SHA256, "The aggregate job verified a different preparation");
+  const { archives } = packages.proof;
+  assert(archives.every(({ version }) => env.GITHUB_REF === `refs/tags/v${version}`),
+    "The release tag and package versions must match");
+
+  const order = ["core", "sdk", "testing", "auth", "caldav", "notifications",
+    "payments", "typeorm", "admin", "server", "cli", "next"];
+  const files = new Map(archives.map((item) => [item.package, item.filename]));
+  const names = order.map((name) => `@reserbase/${name}`);
+  requireEvidenceKeys([...files.keys()].sort(), [...names].sort());
+  for (const name of names) {
+    await stage(["stage", "publish", join(packages.directory, files.get(name)),
+      "--access=public", "--tag=latest", "--ignore-scripts", "--registry=https://registry.npmjs.org/"]);
+  }
+}
+
 export async function aggregateHostedReceipts(input, context) {
   assert((await lstat(input)).isDirectory(), "Expected a regular hosted evidence directory");
   requireEvidenceKeys(Object.keys(groups).sort(), (await readdir(input)).sort());
@@ -363,8 +384,17 @@ async function main() {
   const { positionals: [job, ...extra], values } = parseArgs({ allowPositionals: true, options: {
     work: { type: "string" }, input: { type: "string" }, output: { type: "string" },
   } });
+  if (job === "npm-stage") {
+    assert(extra.length === 0 && values.input && !values.work && !values.output, "npm-stage requires --input only");
+    assert(process.env.ACTIONS_ID_TOKEN_REQUEST_URL && process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+      "npm staging requires GitHub Actions OIDC");
+    const { context } = await hostedContext();
+    await stageHostedPackages(await outsideCheckout(values.input), context, process.env, (args) =>
+      execFileSync("npm", args, { cwd: root, stdio: "inherit" }));
+    return;
+  }
   assert(extra.length === 0 && (job === "aggregate" || job === "delivery" || Object.hasOwn(groups, job)),
-    `Use a fixed hosted release job: ${Object.keys(groups).join(", ")}, delivery, or aggregate`);
+    `Use a fixed hosted release job: ${Object.keys(groups).join(", ")}, delivery, aggregate, or npm-stage`);
   assert(Boolean(values.work) === (job !== "aggregate") && Boolean(values.output) === (job !== "delivery")
     && Boolean(values.input) === (job === "aggregate" || needsPreparation(job)), "Invalid hosted release job arguments");
   const output = values.output === undefined ? undefined : await outsideCheckout(values.output);
@@ -374,6 +404,9 @@ async function main() {
     const receipt = await aggregateHostedReceipts(input, identity.context);
     assert(isDeepStrictEqual(await archiveSource(), identity.source), "Release source changed during aggregation");
     await exportReceipt(output, receipt);
+    if (process.env.GITHUB_OUTPUT) {
+      await appendFile(process.env.GITHUB_OUTPUT, `preparation_sha256=${receipt.receipts.prepare}\n`);
+    }
     process.stdout.write(`Hosted release verification passed all ${receipt.executed.length} checks.\n`);
   } else {
     await runHostedJob(job, { work: values.work, input, output }, identity);

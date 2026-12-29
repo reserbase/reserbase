@@ -92,3 +92,17 @@ describe("hosted release job environment", () => {
     expect(result.status).toBe(19);
   });
 });
+
+it("limits OIDC to staging verified packages on tag creation", () => {
+  const workflow = readFileSync(resolve(import.meta.dirname, "../.github/workflows/release.yml"), "utf8");
+  const job = workflow.split("\n  npm-stage:\n")[1]?.split(/\n  [a-z-]+:\n/u)[0];
+  expect(job).toBeDefined();
+  expect(workflow.match(/id-token: write/gu)).toHaveLength(1);
+  for (const required of [
+    "needs: aggregate", "github.event_name == 'push'", "github.event.created",
+    "github.ref_type == 'tag'", "github.repository == 'reserbase/reserbase'",
+    "environment: npm-stage", "id-token: write", "persist-credentials: false",
+    "needs.aggregate.outputs.preparation_sha256", "name: prepare", "hosted-release.mjs npm-stage",
+  ]) expect(job).toContain(required);
+  expect(job).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|npm publish|always\(\).*github\.event_name/u);
+});
