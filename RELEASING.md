@@ -1,6 +1,6 @@
 # Release Reserbase packages
 
-Use the same release version across all twelve public Reserbase packages. The `0.1.1` source produces a matching set of local archives for [installation](INSTALLATION.md#pack-the-packages). Each package must contain its declared export map, Node.js range, external peers, build output, the [Apache License 2.0](LICENSE), and the [Reserbase notice](NOTICE).
+Use the same release version across all twelve public Reserbase packages. The `0.1.2` source produces a matching set of local archives for [installation](INSTALLATION.md#pack-the-packages). Each package must contain its declared export map, Node.js range, external peers, build output, the [Apache License 2.0](LICENSE), and the [Reserbase notice](NOTICE).
 
 Use major versions for incompatible public changes, minor versions for compatible additions, and patch versions for compatible fixes. Review REST and generated SDK compatibility, exported package entry points, host configuration, peer ranges, and migration and persisted-data compatibility when selecting a version. An upgrade can need a separate migration even when the public API is compatible. Describe deployment order, required host changes, and rollback limits for affected versions.
 

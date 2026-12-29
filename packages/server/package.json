@@ -1,6 +1,6 @@
 {
   "name": "@reserbase/server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "REST routing, OpenAPI, authorization and booking services for Reserbase.",
   "homepage": "https://github.com/reserbase/reserbase/blob/main/docs/en/booking-host.md",
   "repository": {

@@ -1,6 +1,6 @@
 {
   "name": "@reserbase/payments",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Payment and refund provider contracts and a reference provider for Reserbase.",
   "homepage": "https://github.com/reserbase/reserbase/blob/main/docs/en/building-a-reservation-product.md",
   "repository": {

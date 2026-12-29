@@ -1,6 +1,6 @@
 {
   "name": "@reserbase/testing",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Contract tests and integration fixtures for Reserbase hosts and adapters.",
   "homepage": "https://github.com/reserbase/reserbase/blob/main/docs/en/README.md",
   "repository": {

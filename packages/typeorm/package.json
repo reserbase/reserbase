@@ -1,6 +1,6 @@
 {
   "name": "@reserbase/typeorm",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "TypeORM repositories, migrations and transactional inventory updates for Reserbase.",
   "homepage": "https://github.com/reserbase/reserbase/blob/main/MIGRATIONS.md",
   "repository": {

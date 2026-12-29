@@ -1,6 +1,6 @@
 {
   "name": "@reserbase/admin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "React administration pages and forms for Reserbase bookings, inventory and delivery.",
   "homepage": "https://github.com/reserbase/reserbase/blob/main/INSTALLATION.md",
   "repository": {

@@ -1,6 +1,6 @@
 {
   "name": "@reserbase/cli",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Install, inspect and migrate Reserbase in a Next.js App Router project.",
   "homepage": "https://github.com/reserbase/reserbase/blob/main/INSTALLATION.md",
   "repository": {

@@ -1,6 +1,6 @@
 {
   "name": "@reserbase/sdk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "TypeScript clients for the Reserbase REST API and customer booking host.",
   "homepage": "https://github.com/reserbase/reserbase/blob/main/docs/en/booking-host.md",
   "repository": {

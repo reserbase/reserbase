@@ -1,6 +1,6 @@
 {
   "name": "@reserbase/notifications",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Localized notification templates, SMTP delivery and signed webhooks for Reserbase.",
   "homepage": "https://github.com/reserbase/reserbase/blob/main/OPERATIONS.md",
   "repository": {

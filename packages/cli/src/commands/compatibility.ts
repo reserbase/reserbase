@@ -78,12 +78,13 @@ async function packageManifest(root: string, name: string) {
   }
 }
 
-async function packageVersion(path: string | URL | null | undefined): Promise<unknown> {
+async function packageVersion(path: string | URL | null | undefined, expectedName: string): Promise<unknown> {
   if (path == null) return path;
   try {
     const manifest: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (typeof manifest === "object" && manifest !== null && "version" in manifest) return manifest.version;
-    return null;
+    if (typeof manifest !== "object" || manifest === null
+      || !("name" in manifest) || manifest.name !== expectedName) return null;
+    return "version" in manifest ? manifest.version : null;
   } catch {
     return null;
   }
@@ -110,9 +111,9 @@ export async function checkCompatibility(
     && process.release.lts === undefined;
   const checkedDependencies: VersionRequirement[] = [...dependencies, drivers[config.database.namespace.dialect]];
   const versions = new Map(await Promise.all(checkedDependencies.map(async ({ packageName }) => [
-    packageName, await packageVersion(await packageManifest(root, packageName)),
+    packageName, await packageVersion(await packageManifest(root, packageName), packageName),
   ] as const)));
-  const cliVersion = await packageVersion(executingCliManifest);
+  const cliVersion = await packageVersion(executingCliManifest, "@reserbase/cli");
   const expectedVersion = typeof cliVersion === "string" ? cliVersion.replace(/^v/u, "") : undefined;
   const packages = checkedDependencies.map((dependency) => {
     const metadata = versions.get(dependency.packageName);

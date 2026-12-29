@@ -4,7 +4,7 @@ import type { ReserbaseRequestContext } from "./request-context.js";
 import { StableError } from "./errors.js";
 
 export const packageName = "@reserbase/core" as const;
-const packageVersion = "0.1.1";
+const packageVersion = "0.1.2";
 
 export type ProbeComponentStatus = "available" | "degraded" | "unavailable";
 

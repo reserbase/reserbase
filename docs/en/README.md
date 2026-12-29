@@ -66,7 +66,7 @@ The current workspace implements:
 
 ## Development status
 
-This checkout targets `0.1.1`. Use the [installation guide](../../INSTALLATION.md) to build matching archives or install a published version from npm. The bundled payment provider simulates payments and refunds for contract tests and examples.
+This checkout targets `0.1.2`. Use the [installation guide](../../INSTALLATION.md) to build matching archives or install a published version from npm. The bundled payment provider simulates payments and refunds for contract tests and examples.
 
 Choose the default identity implementation or supply a host-owned `AuthAdapter`, and use production database configuration when evaluating an application integration. The production-path examples use the shared server, persisted identity, and database-backed operations. The separate headless tests and example seeds use fixture data, which must be replaced for a deployed application.
 

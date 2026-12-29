@@ -26,7 +26,7 @@ const packageIds = ["admin", "auth", "caldav", "cli", "core", "next", "notificat
 const consumer = { migrations: 26, repeat: 0, nextBuild: true, sdkImport: true };
 const packages = {
   archives: packageIds.map((name) => ({
-    package: `@reserbase/${name}`, version: "0.1.1", filename: `reserbase-${name}-0.1.1.tgz`, files: 3, sha256: digest(name),
+    package: `@reserbase/${name}`, version: "0.1.2", filename: `reserbase-${name}-0.1.2.tgz`, files: 3, sha256: digest(name),
   })),
   consumer,
   bookingDemo: { migrations: 26, repeat: 0, nextBuild: true, bookingFlow: true },
@@ -242,7 +242,7 @@ test("rejects an unsafe receipt field or a substituted Lambda invocation", async
 const tagEvent = {
   GITHUB_EVENT_NAME: "push",
   GITHUB_REPOSITORY: "reserbase/reserbase",
-  GITHUB_REF: "refs/tags/v0.1.1",
+  GITHUB_REF: "refs/tags/v0.1.2",
 };
 
 test("stages only the verified archives in dependency order after aggregation", async () => {
@@ -254,7 +254,7 @@ test("stages only the verified archives in dependency order after aggregation", 
   }, (args: string[]) => { calls.push(args); });
   const order = ["core", "sdk", "testing", "auth", "caldav", "notifications", "payments", "typeorm", "admin", "server", "cli", "next"];
   expect(calls).toEqual(order.map((name) => [
-    "stage", "publish", join(input, "prepare", "packages", `reserbase-${name}-0.1.1.tgz`),
+    "stage", "publish", join(input, "prepare", "packages", `reserbase-${name}-0.1.2.tgz`),
     "--access=public", "--tag=latest", "--ignore-scripts", "--registry=https://registry.npmjs.org/",
   ]));
 });
@@ -262,9 +262,9 @@ test("stages only the verified archives in dependency order after aggregation", 
 test.each([
   { GITHUB_EVENT_NAME: "workflow_dispatch" },
   { GITHUB_REPOSITORY: "fork/reserbase" },
-  { GITHUB_REF: "refs/heads/v0.1.1" },
-  { GITHUB_REF: "refs/tags/v0.1.1-rc.1" },
-  { GITHUB_REF: "refs/tags/v0.1.2" },
+  { GITHUB_REF: "refs/heads/v0.1.2" },
+  { GITHUB_REF: "refs/tags/v0.1.2-rc.1" },
+  { GITHUB_REF: "refs/tags/v0.1.3" },
   { PREPARATION_SHA256: "" },
   { PREPARATION_SHA256: digest("wrong receipt") },
 ])("rejects incompatible npm staging context %j before sending any files", async (update) => {
@@ -278,7 +278,7 @@ test.each([
 
 test("checks the entire archive set before the first upload", async () => {
   const { stageHostedPackages } = await import("../scripts/hosted-release.mjs");
-  await writeFile(join(input, "prepare", "packages", "reserbase-next-0.1.1.tgz"), "changed");
+  await writeFile(join(input, "prepare", "packages", "reserbase-next-0.1.2.tgz"), "changed");
   let calls = 0;
   await expect(stageHostedPackages(join(input, "prepare"), context, {
     ...tagEvent, PREPARATION_SHA256: preparationSha256,

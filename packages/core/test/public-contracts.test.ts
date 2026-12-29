@@ -381,7 +381,7 @@ describe("instance construction", () => {
     ]);
     expect(instance.compatibility).toEqual({
       packageName: "@reserbase/core",
-      packageVersion: "0.1.1",
+      packageVersion: "0.1.2",
     });
     expect(instance.compatibility.packageVersion).toBe(JSON.parse(manifestSource).version);
     expect(Object.isFrozen(instance)).toBe(true);

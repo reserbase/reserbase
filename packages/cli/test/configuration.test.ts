@@ -9,7 +9,7 @@ import { createInstallationDataSource } from "../src/config/data-source.js";
 import { loadConfig, resolveInstallationConfig } from "../src/config/load-config.js";
 
 const openRoots: string[] = [];
-const releaseVersion = "0.1.1";
+const releaseVersion = "0.1.2";
 const hostPackages = [
   "@reserbase/admin",
   "@reserbase/cli",
@@ -236,6 +236,23 @@ test.each([
     packages: expect.arrayContaining([{ name, status: "SUPPORTED", version }]),
   });
   expect(result.packages.map((dependency) => dependency.name)).not.toContain("mysql2");
+});
+
+test.each([
+  ["@reserbase/server", { name: "@reserbase/sdk", version: releaseVersion }],
+  ["next", { version: "16.4.5" }],
+  ["better-sqlite3", { name: "another-driver", version: "13.2.0" }],
+] as const)("rejects an incorrect manifest identity for %s even with a supported version", async (name, manifest) => {
+  const root = await fixture();
+  await writeFile(join(root, "node_modules", name, "package.json"), JSON.stringify(manifest));
+  const expected = {
+    ok: false,
+    packages: expect.arrayContaining([{ name, status: "UNSUPPORTED" }]),
+  };
+  await expect(compatibility(root)).resolves.toMatchObject(expected);
+  await expect(check(root, {
+    env: { BOOKING_DB_FILE: "path", BOOKING_SECRET: "configured" },
+  })).resolves.toMatchObject({ ok: false, missingEnvironment: [], compatibility: expected });
 });
 
 test("rejects mismatched installed Reserbase package versions", async () => {
