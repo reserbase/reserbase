@@ -155,6 +155,7 @@ async function expectedPackageArchivePaths(packageRoot: string) {
     ...expectedDistPaths(sourcePaths),
     "LICENSE",
     "NOTICE",
+    "README.md",
     "package.json",
   ].sort();
 }
@@ -265,7 +266,7 @@ describe.each([
   ["@reserbase/auth", "packages/auth"],
   ["@reserbase/notifications", "packages/notifications"],
 ])("%s package archive", (packageName, directory) => {
-  test("dry-run archive contains only usable build output", async () => {
+  test("dry-run archive contains the exact build output, metadata, notices and README", async () => {
     const packageRoot = resolve(repositoryRoot, directory);
     await requireBuiltPackages();
     const { stdout } = await execFileAsync(
