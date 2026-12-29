@@ -78,8 +78,8 @@ test("functional batches share runner invocations only for the same config, flag
     "exec", "vitest", "run", "--no-file-parallelism", "--isolate", "--no-allowOnly", "--config",
     "apps/reference-next/vitest.config.ts", "apps/reference-next/test/probes.test.ts",
   ]);
-  expect(reference.collectArgs).toContain("apps/reference-next/test/production-server.test.ts");
-  expect(reference.collectArgs).toContain("--isolate");
+  expect(reference).not.toHaveProperty("collectArgs");
+  expect(reference.args).toContain("--isolate");
   expect(reference.args).toContain("apps/reference-next/test/production-server.test.ts");
 
   const [probes, host] = reference.specs;
@@ -138,4 +138,50 @@ test("reservation receipts require a complete nonnegative timing record for each
   expect(() => verifyFunctionalReceipt("/workspace", reservation, collected, withTimings([]))).toThrow(/fixture timings/i);
   expect(() => verifyFunctionalReceipt("/workspace", reservation, collected, withTimings([{ ...timings[0], teardown: -1 }]))).toThrow(/fixture timings/i);
   expect(() => verifyFunctionalReceipt("/workspace", reservation, collected, withTimings([{ ...timings[0], target: "mysql-prefix" }]))).toThrow(/fixture target/i);
+});
+
+test("only suites covered in full by the database matrix leave the release runtime", async () => {
+  const { matrixIntegrationFiles } = await import("../scripts/run-stage-6-database-functional.mjs");
+  const files = matrixIntegrationFiles();
+  expect(files).toHaveLength(28);
+  expect(new Set(files).size).toBe(files.length);
+  expect(files).toContain("packages/typeorm/test/stage-2-matrix.integration.test.ts");
+  expect(files).toContain("packages/server/test/booking-series.integration.test.ts");
+  expect(files).toContain("packages/typeorm/test/payment-schema.integration.test.ts");
+  for (const partial of ["booking-list-database-matrix", "caldav-database-matrix", "oauth-persistence-matrix"]) {
+    expect(files.some((path) => path.endsWith(`/${partial}.integration.test.ts`))).toBe(false);
+  }
+});
+
+test("reservation selection rejects a new case outside every namespace pattern", () => {
+  const engine = databaseFunctionalCommands({ key: "sqlite-prefix", dialect: "sqlite", namespaceStrategy: "prefix" })[0];
+  const path = "/workspace/" + engine.files[0];
+  expect(() => verifyFunctionalReceipt("/workspace", engine,
+    [...engine.requiredNames, "unassigned case"].map((name) => ({ file: path, name })),
+    report([["unassigned case", "skipped"], ["other", "passed"]], path, []))).toThrow(/unassigned reservation/i);
+});
+
+
+test("collection captures identities before results, including filtered tests", async () => {
+  const { default: Collector } = await import("../scripts/release-collection.mjs");
+  const reporter = new Collector();
+  const cases = [{ fullName: "suite > runs" }, { fullName: "suite > intentional" }];
+  reporter.onTestModuleCollected({ moduleId: file, children: { allTests: () => cases.values() } });
+  cases[0].fullName = "changed";
+  expect(reporter.collected).toEqual(collected);
+});
+
+test("aggregate coverage requires all functional suites, including the delegated runtime files", async () => {
+  const { requireFunctionalCoverage } = await import("../scripts/run-stage-6-database-functional.mjs");
+  const target = { key: "sqlite-prefix", dialect: "sqlite", namespaceStrategy: "prefix" };
+  const complete = databaseFunctionalCommands(target).map((spec) => ({
+    id: spec.id, passed: spec.files.length,
+    cases: spec.files.map((file) => ({ file, status: "passed" })),
+  }));
+  expect(() => requireFunctionalCoverage(target, complete)).not.toThrow();
+  expect(() => requireFunctionalCoverage(target, complete.slice(1))).toThrow();
+  expect(() => requireFunctionalCoverage(target, [...complete, complete[0]])).toThrow();
+  const incomplete = structuredClone(complete);
+  incomplete.find(({ id }) => id === "sqlite-identity")!.cases[0].status = "skipped";
+  expect(() => requireFunctionalCoverage(target, incomplete)).toThrow();
 });

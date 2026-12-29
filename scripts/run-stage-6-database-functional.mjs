@@ -21,11 +21,11 @@ function suite(id, files, {
   env = {},
   timeoutMilliseconds,
   fixtureTarget,
+  reservationCases,
   config = ["--project", "integration"],
 } = {}) {
   return {
-    id, files, env, config, pattern, requiredNames, timeoutMilliseconds, fixtureTarget,
-    collectArgs: ["exec", "vitest", "list", ...isolatedFiles, ...config, ...files, "--json"],
+    id, files, env, config, pattern, requiredNames, timeoutMilliseconds, fixtureTarget, reservationCases,
     args: [
       "exec", "vitest", "run", ...isolatedFiles, "--no-allowOnly",
       ...config,
@@ -53,8 +53,8 @@ export function planFunctionalBatches(specs) {
     const files = specs.flatMap(({ files }) => files);
     assert.equal(new Set(files).size, files.length, "Batched functional suites overlap");
     const id = specs.map(({ id }) => id).join("+");
-    const { args, collectArgs, env } = suite(id, files, options);
-    return { id, args, collectArgs, env, specs };
+    const { args, env } = suite(id, files, options);
+    return { id, args, env, specs };
   });
 }
 
@@ -77,6 +77,10 @@ function verifyCases(root, spec, collected, observed) {
     file: relative(root, file), name,
     status: pattern !== undefined && !pattern.test(name.replaceAll(" > ", " ")) ? "skipped" : "passed",
   }));
+  if (spec.reservationCases !== undefined) {
+    assert.deepEqual(expected.map(({ name }) => name).sort(), [...spec.reservationCases].sort(),
+      "Unassigned reservation case or missing namespace coverage");
+  }
   const selected = expected.filter(({ status }) => status === "passed");
   if (spec.requiredNames !== undefined) {
     const names = new Set(selected.map(({ name }) => name));
@@ -175,6 +179,21 @@ function integrationFiles(directory, names) {
   return names.map((name) => `${directory}/test/${name}.integration.test.ts`);
 }
 
+function reservationNames(key) {
+  return reservationEngineCases.map((name) => `Stage 2 reservation engine matrix: ${key} > ${key}: ${name}`);
+}
+
+// Only unfiltered suites or exhaustive partitions can replace the runtime file.
+export function matrixIntegrationFiles() {
+  const suites = databaseFunctionalCommands({ key: "sqlite-prefix", dialect: "sqlite", namespaceStrategy: "prefix" });
+  return ["reservation-engine", "delivery-persistence", "sqlite-public-services", "sqlite-identity"]
+    .flatMap((id) => {
+      const spec = suites.find((suite) => suite.id === id);
+      assert(spec && (spec.pattern === undefined || spec.reservationCases), "Incomplete matrix coverage");
+      return spec.files;
+    });
+}
+
 export function databaseFunctionalCommands(target) {
   const { key, dialect, namespaceStrategy } = target;
   const mysql = dialect === "mysql";
@@ -187,7 +206,8 @@ export function databaseFunctionalCommands(target) {
       env: { RESERBASE_TEST_DIALECTS: dialect },
       fixtureTarget: key,
       pattern: `Stage 2 reservation engine matrix: ${key} `,
-      requiredNames: reservationEngineCases.map((name) => `Stage 2 reservation engine matrix: ${key} > ${key}: ${name}`),
+      requiredNames: reservationNames(key),
+      reservationCases: (mysql ? ["mysql-database", "mysql-prefix"] : [key]).flatMap(reservationNames),
     }),
     suite("booking-list", integrationFiles("packages/server", ["booking-list-database-matrix"]), {
       env: { RESERBASE_BOOKING_LIST_DIALECTS: dialect },
@@ -267,4 +287,16 @@ export function databaseFunctionalCommands(target) {
     );
   }
   return commands;
+}
+
+export function requireFunctionalCoverage(target, receipts) {
+  const specs = databaseFunctionalCommands(target);
+  assert.deepEqual(receipts.map(({ id }) => id), specs.map(({ id }) => id),
+    `Missing, duplicate or reordered functional suites for ${target.key}`);
+  for (const [index, spec] of specs.entries()) {
+    const passed = receipts[index].cases.filter(({ status }) => status === "passed");
+    assert.equal(passed.length, receipts[index].passed);
+    assert.deepEqual(new Set(passed.map(({ file }) => file)), new Set(spec.files),
+      `Missing passing tests in ${target.key}/${spec.id}`);
+  }
 }

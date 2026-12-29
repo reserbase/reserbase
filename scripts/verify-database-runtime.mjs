@@ -26,12 +26,31 @@ try {
 }
 `;
 
-const verify = [
+const setup = [
   "test \"$(pnpm --version)\" = " + pnpmVersion,
   "pnpm --version",
   "pnpm install --frozen-lockfile",
   "node -e '" + nativeProbe + "'",
-  "pnpm verify",
+];
+
+const minimumFiles = [
+  "packages/auth/test/default-credentials.integration.test.ts",
+  "packages/auth/test/oauth-persistence-matrix.integration.test.ts",
+  "packages/server/test/booking-list-database-matrix.integration.test.ts",
+];
+
+const minimumChecks = [
+  "node scripts/verification-build.mjs ensure --package @reserbase/testing --package @reserbase/server",
+  "RESERBASE_BOOKING_LIST_DIALECTS=postgres,mysql,sqlite pnpm exec vitest run --project integration "
+    + "--no-file-parallelism --no-allowOnly " + minimumFiles.join(" "),
+  "node scripts/verify-package-contents.mjs --minimum-consumer /release-archives",
+];
+
+const currentChecks = [
+  "pnpm build:verification",
+  "pnpm typecheck:verification",
+  "pnpm exec vitest run --config vitest.release.config.mjs --maxWorkers=2 --no-allowOnly",
+  "pnpm check:boundaries",
 ];
 
 export function selectRuntimeVerification(runtime, packedArchives) {
@@ -73,8 +92,8 @@ export function minimumRuntimeArguments(sourceDirectory, databaseNetwork, owner,
       "cd /workspace",
       'test "$(node --version)" = v' + minimumNode,
       `npm install --global pnpm@${pnpmVersion}`,
-      ...verify,
-      ...(packedArchives === undefined ? [] : ["node scripts/verify-package-contents.mjs --minimum-consumer /release-archives"]),
+      ...setup,
+      ...(packedArchives === undefined ? ["pnpm verify"] : minimumChecks),
     ].join("\n"),
   ];
 }
@@ -137,13 +156,14 @@ export function successfulRuntimeReceipt(receipt, packedArchives) {
   const { runtime, exitCode, signal, cleanupDiagnostics, version, files, tests, packedConsumer } = receipt;
   return exitCode === 0 && signal === null && cleanupDiagnostics?.length === 0 && Boolean(version && files && tests)
     && (runtime === "minimum" && packedArchives !== undefined
-      ? packedConsumer?.runtime === `v${minimumNode}`
+      ? packedConsumer?.runtime === `v${minimumNode}` && files === `${minimumFiles.length} passed (${minimumFiles.length})`
+        && /^([1-9]\d*) passed \(\1\)$/u.test(tests)
       : packedConsumer === undefined);
 }
 
 export async function runRuntimeVerification({
   root, sourceDirectory, source, environment, databaseNetwork, postgresContainer, mysqlContainer, packedArchives, runtime,
-  observe, signal,
+  observe, signal, matrixCompanion = false,
 }) {
   const selected = selectRuntimeVerification(runtime, packedArchives);
   if (packedArchives !== undefined && (!isAbsolute(packedArchives) || !(await lstat(packedArchives)).isDirectory())) {
@@ -205,7 +225,8 @@ export async function runRuntimeVerification({
     const current = join(evidenceDirectory, "current-source");
     try {
       await cp(sourceDirectory, current, { recursive: true });
-      recordResult(await run("current", "sh", ["-euc", verify.join("\n")], current));
+      const checks = matrixCompanion ? currentChecks : ["pnpm verify"];
+      recordResult(await run("current", "sh", ["-euc", [...setup, ...checks].join("\n")], current));
     } finally {
       await rm(current, { recursive: true, force: true });
     }

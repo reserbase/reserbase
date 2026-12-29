@@ -18,6 +18,7 @@ export interface DatabaseRepresentativeOptions {
   readonly environment?: Readonly<NodeJS.ProcessEnv>;
   readonly observe?: (receipt: ReleaseScenarioExecution) => void | Promise<void>;
   readonly freshOnly?: boolean;
+  readonly signal?: AbortSignal;
 }
 
 const freshRows = new Set([
@@ -85,12 +86,19 @@ export async function runDatabaseRepresentativeRows(
   const requiredRows = options.freshOnly ? requiredFreshDatabaseRepresentativeRows : requiredDatabaseRepresentativeRows;
   const rows = requiredRows(target, surfaces);
   const receipts: ReleaseScenarioExecution[] = [];
-  for (const implementation of RELEASE_IMPLEMENTATIONS) {
-    const selected = rows.filter((row) => row.implementation === implementation);
-    if (selected.length === 0) continue;
+  const groups = RELEASE_IMPLEMENTATIONS.map((implementation) => ({
+    implementation, selected: rows.filter((row) => row.implementation === implementation),
+  })).filter(({ selected }) => selected.length > 0);
+  // Each implementation owns its own module state. Keep browser sessions serial.
+  const width = rows.some(({ surface }) => surface === "browser") ? 1 : 2;
+  let stopped = false;
+  async function execute({ implementation, selected }: typeof groups[number]) {
+    const results: ReleaseScenarioExecution[] = [];
     const module = await options.loadModule(`/examples/${implementation}/test/release-scenarios.ts`);
     const cases = assertReleaseScenarioRegistry(implementation, module.releaseScenarios, selected);
     for (const row of selected) {
+      if (stopped) break;
+      options.signal?.throwIfAborted();
       const scenario = cases.get(`${row.surface}/${row.id}`)!;
       const receipt = await runReleaseScenario({
         row,
@@ -101,8 +109,31 @@ export async function runDatabaseRepresentativeRows(
         ...(options.environment === undefined ? {} : { environment: options.environment }),
       });
       requireProcessScope(receipt, row, target);
-      receipts.push(receipt);
-      await options.observe?.(receipt);
+      results.push(receipt);
+    }
+    return results;
+  }
+
+  for (let offset = 0; offset < groups.length; offset += width) {
+    options.signal?.throwIfAborted();
+    const settled = await Promise.allSettled(groups.slice(offset, offset + width).map(async (group) => {
+      try {
+        return await execute(group);
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+    }));
+    const failures = settled.filter((result) => result.status === "rejected");
+    if (failures.length === 1) throw failures[0]!.reason;
+    if (failures.length > 1) throw new AggregateError(failures.map(({ reason }) => reason), "Release scenarios failed");
+    options.signal?.throwIfAborted();
+    for (const result of settled) {
+      if (result.status !== "fulfilled") continue;
+      for (const receipt of result.value) {
+        receipts.push(receipt);
+        await options.observe?.(receipt);
+      }
     }
   }
   assertReleaseScenarioExecutions(rows, receipts.map(({ key }) => key));

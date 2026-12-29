@@ -6,6 +6,10 @@ Use major versions for incompatible public changes, minor versions for compatibl
 
 Evaluate the release from its exact source. Verify the database matrix, current and minimum runtime, representative apps, browser and protocol behavior, and benchmark inputs and results. The release gate installs the same package archives into clean downstream hosts on the current runtime and Node.js 22.24.0. SDK verification compares the candidate OpenAPI contract against the retained previous public contract. Update that baseline only after reviewing compatibility and versioning evidence.
 
+The full gate runs the workspace build, type checks, unit tests and boundary checks on the current Node.js runtime. The database matrix runs the reservation engine, delivery schemas, SQLite services and identity suites once per applicable target. The current runtime keeps the remaining integration files, including files that the matrix selects only in part. Delivery jobs test concurrent workers and process recovery on PostgreSQL and MySQL.
+
+Both runtimes load the native SQLite driver from a clean install. Node.js 22.24.0 also runs credentials, OAuth persistence and booking visibility tests across the supported storage configurations and installs the release archives in a clean host. For a complete workspace run on either runtime, run `pnpm verify` with the database fixtures available. Standalone `pnpm test:stage-5:dialect --dialect mysql` and `--dialect postgres` runs include the delivery schema and service tests.
+
 The full gate includes package verification. Use `pnpm verify:package-contents` on its own to investigate packaging issues. Run concurrent verification commands in separate checkouts because builds replace local `dist` and `.next` directories.
 
 ```sh
@@ -75,7 +79,7 @@ Run CI manually for the full routine suite. Release verification runs independen
 
 `full` checks the public source and packs the twelve archives once. Six jobs can then run independently.
 
-- `runtime-current` and `runtime-minimum` each verify a clean source snapshot against all database engines. The minimum runtime also installs the prepared archives in a downstream host.
+- `runtime-current` and `runtime-minimum` each verify a clean source snapshot against all database engines. The minimum runtime runs the compatibility checks and installs the prepared archives in a downstream host.
 - `database-main` covers PostgreSQL schemas, MySQL databases and SQLite prefixes. `database-prefix` covers MySQL table prefixes. Both run migrations, functional scenarios and contention checks.
 - `applications` checks the delivery browser flows first, then verifies the SDK, examples, Lambda, authentication, CalDAV and delivery integrations.
 - `benchmark` runs the reference workloads in isolation.

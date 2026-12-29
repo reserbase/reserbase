@@ -124,3 +124,10 @@ test.each([
   const index = launched.indexOf("--packed-archives");
   expect(index === -1 ? [] : launched.slice(index)).toEqual(flags);
 });
+
+test.each(["postgres", "mysql"])("release delivery on %s complements the database matrix", (dialect) => {
+  for (const plan of [releaseSteps("/tmp/release"), hostedReleaseSteps("applications", "/tmp/release")]) {
+    expect(plan.find(({ id }) => id === "delivery-" + dialect)?.invocation?.[1])
+      .toEqual(["test:stage-5:dialect", "--dialect", dialect, "--matrix-companion"]);
+  }
+});

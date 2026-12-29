@@ -8,6 +8,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { requireFunctionalCoverage } from "./run-stage-6-database-functional.mjs";
 import { archiveSource, assertClosed, withDatabases } from "./verify-representative-scenarios.mjs";
 import { executeVerificationCommand } from "./verification-process.mjs";
 import { lambdaArtifactProof, lambdaEnvironment, privateOutputDirectory } from "./build-reference-lambda.mjs";
@@ -46,7 +47,7 @@ export function releaseSteps(output) {
     { id: "public-contents", stages: ["6"] },
     { id: "package-contents", stages: ["6"], invocation: node(["scripts/verify-package-contents.mjs"]) },
     { id: "runtime-verification", stages: ["0", "1", "2", "2.1", "3", "4", "4.1", "4.2", "5", "5.1", "5.2", "6"],
-      invocation: node(["scripts/verify-database-release.mjs", "--phase", "runtime", "--output", join(output, "runtime.jsonl")]) },
+      invocation: node(["scripts/verify-database-release.mjs", "--phase", "runtime", "--matrix-companion", "--output", join(output, "runtime.jsonl")]) },
     { id: "database-verification", stages: ["0", "1", "2", "2.1", "3", "4", "4.1", "4.2", "5", "5.1", "5.2", "6"],
       invocation: node(["scripts/verify-database-release.mjs", "--phase", "migration", "--phase", "functional", "--phase", "contention",
         "--output", join(output, "database.jsonl")]) },
@@ -61,8 +62,8 @@ export function releaseSteps(output) {
     { id: "caldav-fixtures", stages: ["4.1"], invocation: pnpm(["test:stage-4-1:caldav-client"]) },
     { id: "caldav-client-profiles", stages: ["4.1", "4.2"], invocation: pnpm(["test:stage-4-2:caldav-profiles"]) },
     { id: "delivery-browser", stages: ["5", "5.1", "5.2"], invocation: pnpm(["test:stage-5:browser"]) },
-    { id: "delivery-postgres", stages: ["5", "5.1", "5.2"], invocation: pnpm(["test:stage-5:dialect", "--dialect", "postgres"]) },
-    { id: "delivery-mysql", stages: ["5", "5.1", "5.2"], invocation: pnpm(["test:stage-5:dialect", "--dialect", "mysql"]) },
+    { id: "delivery-postgres", stages: ["5", "5.1", "5.2"], invocation: pnpm(["test:stage-5:dialect", "--dialect", "postgres", "--matrix-companion"]) },
+    { id: "delivery-mysql", stages: ["5", "5.1", "5.2"], invocation: pnpm(["test:stage-5:dialect", "--dialect", "mysql", "--matrix-companion"]) },
     { id: "reference-benchmarks", stages: ["6"], invocation: pnpm(["benchmark:reference", join(output, "benchmarks")]) },
   ];
 }
@@ -297,6 +298,8 @@ export async function databaseProof(output, source, packages, selectedTargets) {
   const { records, sha256 } = await ledger(output, "database.jsonl", source,
     { phases: databasePhases, targets, runtimes: [], scoped: selectedTargets !== undefined });
   for (const target of targets) {
+    const suites = records.filter((row) => row.type === "functional-suite" && row.state === "passed" && row.target === target);
+    requireFunctionalCoverage({ key: target, ...databaseTargets[target] }, suites);
     const migration = records.find((row) => row.type === "gate" && row.state === "passed"
       && row.phase === "migration" && row.target === target);
     assert.equal(migration?.proof?.applied?.length, target === "sqlite-prefix" ? packages.consumer.migrations : 25,

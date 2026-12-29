@@ -29,10 +29,11 @@ async function run(command, arguments_, environment = process.env) {
 }
 
 const dialect = selectedDialect(process.argv.slice(2));
+const matrixCompanion = process.argv.slice(2).includes("--matrix-companion");
 try {
   await buildVerification({
     packages: ["@reserbase/testing", "@reserbase/typeorm", "@reserbase/server"],
-    dependenciesOf: ["@reserbase/reference-next"],
+    dependenciesOf: matrixCompanion ? [] : ["@reserbase/reference-next"],
     run,
   });
   await withDatabases([dialect], (record) => {
@@ -46,7 +47,17 @@ try {
       "integration",
       "--no-file-parallelism",
     ];
-    if (dialect === "postgres") {
+    if (matrixCompanion) {
+      await run("pnpm", [
+        ...commonVitestArguments, "--no-allowOnly",
+        "packages/typeorm/test/stage-5-dialect-concurrency.integration.test.ts",
+        "packages/typeorm/test/stage-5-process-recovery.integration.test.ts",
+      ], {
+        ...environment,
+        RESERBASE_STAGE5_CONCURRENCY_DIALECT: dialect,
+        RESERBASE_STAGE5_PROCESS_DIALECT: dialect,
+      });
+    } else if (dialect === "postgres") {
       await run("pnpm", [
         ...commonVitestArguments,
         "packages/typeorm/test/outbox-schema.integration.test.ts",

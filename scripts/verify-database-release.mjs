@@ -26,6 +26,7 @@ const acceptedRepresentative = Object.freeze({
 });
 const databaseReleaseScripts = new Set([
   "scripts/run-stage-6-database-functional.mjs",
+  "scripts/release-collection.mjs",
   "scripts/verify-database-release.mjs",
   "scripts/verify-database-runtime.mjs",
   "scripts/verify-representative-scenarios.mjs",
@@ -138,10 +139,11 @@ async function runFunctionalChecks(specs, environment, scratch, target, observe)
     for (const { id } of batch.specs) {
       await observe({ type: "functional-suite", target: target.key, id, batch: batch.id, state: "started", startedAt });
     }
-    const collectionStarted = performance.now();
-    await command("pnpm", [...batch.collectArgs, collectPath], env);
     const executionStarted = performance.now();
-    await command("pnpm", [...batch.args, "--reporter", "default", "--reporter", "json", "--outputFile", reportPath], env);
+    await command("pnpm", [
+      ...batch.args, "--reporter", "default", "--reporter", "json", "--outputFile", reportPath,
+      "--reporter", join(root, "scripts/release-collection.mjs"),
+    ], { ...env, RESERBASE_RELEASE_COLLECTION: collectPath });
     const executionMilliseconds = performance.now() - executionStarted;
     const collected = JSON.parse(await readFile(collectPath, "utf8"));
     const report = JSON.parse(await readFile(reportPath, "utf8"));
@@ -149,7 +151,7 @@ async function runFunctionalChecks(specs, environment, scratch, target, observe)
     const completedAt = new Date().toISOString();
     await observe({
       type: "functional-batch", target: target.key, id: batch.id, startedAt, completedAt,
-      collectionMilliseconds: executionStarted - collectionStarted, executionMilliseconds,
+      executionMilliseconds,
     });
     for (const [index, spec] of batch.specs.entries()) {
       const proof = {
@@ -185,6 +187,7 @@ async function main() {
       phase: { type: "string", multiple: true },
       target: { type: "string", multiple: true },
       runtime: { type: "string", multiple: true },
+      "matrix-companion": { type: "boolean" },
       "skip-build": { type: "boolean" },
       plan: { type: "boolean" },
       output: { type: "string" },
@@ -193,6 +196,9 @@ async function main() {
       "representative-commit": { type: "string" },
     },
   });
+  const matrixCompanion = values["matrix-companion"] === true;
+  assert(!matrixCompanion || (values.phase?.length === 1 && values.phase[0] === "runtime"),
+    "Matrix companion requires the runtime phase alone");
   const includesRuntime = values.phase === undefined || values.phase.includes("runtime");
   const fullMatrix = values.phase === undefined && values.target === undefined;
   const buildSkipped = values["skip-build"] ?? false;
@@ -279,7 +285,7 @@ finally { db.close(); }`, join(root, "examples", "meeting-room", "package.json")
         await write({ type: "representative-plan", phase, target: target.key,
           coverage: freshOnly ? "focused" : "full-dialect", keys });
         return {
-          root, environment, freshOnly,
+          root, environment, freshOnly, signal: abort.signal,
           loadModule: (id) => loader.ssrLoadModule(id),
           async observe(receipt) {
             await write({ type: "representative-row", phase, target: target.key, ...receipt });
@@ -314,7 +320,7 @@ finally { db.close(); }`, join(root, "examples", "meeting-room", "package.json")
           return { representativeRows: rows.length, maxApplicationProcesses: target.dialect === "sqlite" ? 1 : 2 };
         },
         runtime: () => runRuntimeVerification({
-          ...database, root, sourceDirectory, source, signal: abort.signal, runtime,
+          ...database, root, sourceDirectory, source, signal: abort.signal, runtime, matrixCompanion,
           packedArchives: values["packed-archives"] === undefined ? undefined : resolve(values["packed-archives"]),
           observe: (receipt) => write({ ...receipt, type: "runtime" }),
         }),

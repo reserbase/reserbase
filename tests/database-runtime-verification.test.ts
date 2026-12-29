@@ -76,7 +76,7 @@ test.each([
       expect((await stat(cwd)).isDirectory()).toBe(true);
       onStdout(`Runtime: ${process.version} ${process.platform} ${process.arch} ABI ${process.versions.modules} SQLite 3.50.0\n`);
     }
-    onStdout(" Test Files 1 passed (1)\n Tests 1 passed (1)\n");
+    onStdout(" Test Files 3 passed (3)\n Tests 1 passed (1)\n");
     return { exitCode: 0, signal: null, cleanupDiagnostics: [] };
   });
 
@@ -102,23 +102,40 @@ test.each([
   }
 });
 
-test("the minimum runtime runs its native probe, workspace suite and read-only archive consumer", () => {
+test("the minimum runtime runs its native probe, compatibility suite and read-only archive consumer", () => {
   const args = minimumRuntimeArguments("/snapshot", "fixtures", "owner", "/archives");
   expect(args).toContain("1152m");
   expect(args).toContain("/snapshot:/source:ro");
   expect(args).toContain("/archives:/release-archives:ro");
   expect(args).toContain("node:22.24.0-bookworm");
-  expect(args.at(-1)).toMatch(/SELECT sqlite_version\(\)[\s\S]*pnpm verify\nnode scripts\/verify-package-contents\.mjs --minimum-consumer \/release-archives/u);
+  const script = args.at(-1)!;
+  expect(script).toMatch(/SELECT sqlite_version[\s\S]*vitest run[\s\S]*--minimum-consumer \/release-archives/u);
+  expect(script).toContain("RESERBASE_BOOKING_LIST_DIALECTS=postgres,mysql,sqlite");
+  expect(script).toContain("default-credentials.integration.test.ts");
+  expect(script).toContain("oauth-persistence-matrix.integration.test.ts");
+  expect(script).toContain("booking-list-database-matrix.integration.test.ts");
+  expect(script).not.toContain("pnpm verify");
+  expect(minimumRuntimeArguments("/snapshot", "fixtures", "owner").at(-1)).toContain("pnpm verify");
+});
+
+test("only the aggregate release partitions current runtime coverage", async () => {
+  const { releaseSteps } = await import("../scripts/verify-release.mjs");
+  const step = releaseSteps("/evidence").find(({ id }) => id === "runtime-verification")!;
+  expect(step.invocation?.[1]).toContain("--matrix-companion");
+  expect(plan("--phase", "functional", "--matrix-companion").status).not.toBe(0);
+  expect(plan("--phase", "runtime", "--matrix-companion").status).toBe(0);
 });
 
 test("runtime receipts require clean process teardown and the selected packed consumer", () => {
   const receipt = {
     runtime: "minimum", exitCode: 0, signal: null, cleanupDiagnostics: [],
-    version: "v22.24.0 linux x64 ABI 127 SQLite 3.50.0", files: "1 passed (1)", tests: "1 passed (1)",
+    version: "v22.24.0 linux x64 ABI 127 SQLite 3.50.0", files: "3 passed (3)", tests: "1 passed (1)",
   };
   const withConsumer = { ...receipt, packedConsumer: { runtime: "v22.24.0" } };
   expect(successfulRuntimeReceipt(receipt, "/archives")).toBe(false);
   expect(successfulRuntimeReceipt(withConsumer, "/archives")).toBe(true);
+  expect(successfulRuntimeReceipt({ ...withConsumer, files: "2 passed (2)" }, "/archives")).toBe(false);
+  expect(successfulRuntimeReceipt({ ...withConsumer, tests: "2 passed | 1 skipped (3)" }, "/archives")).toBe(false);
   expect(successfulRuntimeReceipt({ ...withConsumer, cleanupDiagnostics: ["leftover"] }, "/archives")).toBe(false);
   expect(successfulRuntimeReceipt({ ...withConsumer, signal: "SIGTERM" }, "/archives")).toBe(false);
 });
