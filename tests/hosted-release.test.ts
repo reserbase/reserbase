@@ -26,7 +26,7 @@ const packageIds = ["admin", "auth", "caldav", "cli", "core", "next", "notificat
 const consumer = { migrations: 26, repeat: 0, nextBuild: true, sdkImport: true };
 const packages = {
   archives: packageIds.map((name) => ({
-    package: `@reserbase/${name}`, version: "0.1.0", filename: `reserbase-${name}-0.1.0.tgz`, files: 3, sha256: digest(name),
+    package: `@reserbase/${name}`, version: "0.1.1", filename: `reserbase-${name}-0.1.1.tgz`, files: 3, sha256: digest(name),
   })),
   consumer,
   bookingDemo: { migrations: 26, repeat: 0, nextBuild: true, bookingFlow: true },

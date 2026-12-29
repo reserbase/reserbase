@@ -10,13 +10,32 @@ npm exec --yes --package=pnpm@11.29.1 -- sh
 
 Use an LTS release within that range for the bundled OAuth and OpenID Connect provider. On a non-LTS runtime within the range, `reserbase compatibility` reports the informational `OIDC_PROVIDER_NON_LTS` warning.
 
+## Install from the npm registry
+
+The commands below target `0.1.1`. Check that the version is available before installing it. If it is unavailable, [build the archives](#pack-the-packages) from this checkout.
+
+```sh
+npm view @reserbase/next@0.1.1 version --registry=https://registry.npmjs.org/
+```
+
+In an existing Next.js App Router project, install the host packages with exact versions. This example uses PostgreSQL. For MySQL or SQLite, substitute the driver listed in [Configure the host](#configure-the-host).
+
+```sh
+npm install --save-exact @reserbase/admin@0.1.1 @reserbase/cli@0.1.1 @reserbase/core@0.1.1 \
+  @reserbase/next@0.1.1 @reserbase/server@0.1.1 @reserbase/typeorm@0.1.1
+npm install typeorm@^1.1.4 pg@^8.22.0
+npm install --save-dev typescript @types/node @types/react @types/react-dom
+```
+
+For a pnpm host, configure native builds as described below and use `pnpm add` instead of `npm install`. Remove any local archive overrides for these packages when switching to the registry. Continue with [host configuration](#configure-the-host). In an npm host, replace `pnpm exec reserbase` with `npm exec -- reserbase`.
+
 ## Download the release
 
-Get all twelve `.tgz` files and `SHA256SUMS` from [Reserbase v0.1.0](https://github.com/reserbase/reserbase/releases/tag/v0.1.0). The following commands use the GitHub CLI and `shasum` to download and verify the files in a fresh directory.
+When `v0.1.1` appears in [GitHub Releases](https://github.com/reserbase/reserbase/releases), use the GitHub CLI and `shasum` to download all twelve archives and verify their checksums in a fresh directory.
 
 ```sh
 PACKS_DIR="$(mktemp -d /tmp/reserbase-packs.XXXXXX)"
-gh release download v0.1.0 --repo reserbase/reserbase --dir "$PACKS_DIR" \
+gh release download v0.1.1 --repo reserbase/reserbase --dir "$PACKS_DIR" \
   --pattern '*.tgz' --pattern SHA256SUMS
 (cd "$PACKS_DIR" && shasum -a 256 -c SHA256SUMS)
 ```
@@ -25,7 +44,7 @@ After all twelve checks pass, [configure the host](#configure-the-host) using th
 
 ## Pack the packages
 
-To build the twelve `0.1.0` archives locally, run these commands from the same checkout.
+To build the twelve `0.1.1` archives locally, run these commands from the same checkout.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -42,9 +61,9 @@ Run the installer from the Next.js host root, with its `package.json` and exactl
 
 Install `@reserbase/admin`, `@reserbase/cli`, `@reserbase/core`, `@reserbase/next`, `@reserbase/server`, and `@reserbase/typeorm` as direct dependencies of the host. The generated administration route imports `@reserbase/admin` at build time. Install TypeORM `^1.1.4` and the supported driver for the chosen dialect. Use `pg` `^8.22.0` for PostgreSQL, `mysql2` `^3.25.0` for MySQL, or `better-sqlite3` `^13.2.0` for SQLite.
 
-Use `file:` paths for the Reserbase archives in the host's `package.json`, such as `"@reserbase/cli": "file:../packs/reserbase-cli-0.1.0.tgz"`. At the pnpm project root, map the Reserbase package names to the same archives under `overrides` in `pnpm-workspace.yaml`. Include the transitive packages `@reserbase/auth`, `@reserbase/caldav`, `@reserbase/notifications`, and `@reserbase/payments` so their references also resolve to the local distribution. Keep the host's existing dependencies and overrides.
+For local archives only, use `file:` paths in the host's `package.json`, such as `"@reserbase/cli": "file:../packs/reserbase-cli-0.1.1.tgz"`. At the pnpm project root, map the Reserbase package names to the same archives under `overrides` in `pnpm-workspace.yaml`. Include the transitive packages `@reserbase/auth`, `@reserbase/caldav`, `@reserbase/notifications`, `@reserbase/payments`, and `@reserbase/sdk` so their references also resolve to the local distribution. Keep the host's existing dependencies and overrides.
 
-Before installing, configure native builds in `pnpm-workspace.yaml`. Allow `argon2` when using Reserbase password authentication. The SQLite driver ships native prebuilds for Linux, macOS, and Windows on x64 and arm64. On those platforms, set `better-sqlite3: false` to use the shipped addon without running a build script.
+For pnpm hosts, configure native builds in `pnpm-workspace.yaml` before installing. Allow `argon2` when using Reserbase password authentication. The SQLite driver ships native prebuilds for Linux, macOS, and Windows on x64 and arm64. On those platforms, set `better-sqlite3: false` to use the shipped addon without running a build script.
 
 ```yaml
 allowBuilds:
@@ -52,7 +71,7 @@ allowBuilds:
   better-sqlite3: false
 ```
 
-Run `pnpm install` from the host root.
+Run `pnpm install` from the host root if you configured local archives.
 
 The default password adapter uses Argon2 0.44.0. Deployments can retain existing password hashes created with Argon2 0.45.1 or 0.45.2.
 

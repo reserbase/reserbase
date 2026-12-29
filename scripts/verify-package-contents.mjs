@@ -15,6 +15,9 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const packages = ["admin", "auth", "caldav", "cli", "core", "next", "notifications",
   "payments", "sdk", "server", "testing", "typeorm"];
 const engine = "^22.24.0 || >=24.11.0";
+const project = "https://github.com/reserbase/reserbase";
+const publicRegistry = { access: "public", registry: "https://registry.npmjs.org/" };
+const packageFiles = ["package.json", "LICENSE", "NOTICE", "README.md"];
 const peers = {
   admin: { react: "^19.2.0", "react-dom": "^19.2.0" },
   auth: { typeorm: "^1.1.4" },
@@ -32,6 +35,13 @@ function validate(name, manifest, files, version) {
   assert.equal(manifest.name, label);
   assert.equal(manifest.version, version, `${label} version`);
   assert.equal(manifest.private, undefined);
+  assert(typeof manifest.description === "string" && manifest.description.trim(), `${label} description`);
+  assert.deepEqual(manifest.repository, {
+    type: "git", url: `git+${project}.git`, directory: `packages/${name}`,
+  }, `${label} repository`);
+  assert(manifest.homepage?.startsWith(`${project}/blob/main/`), `${label} homepage`);
+  assert.equal(manifest.bugs?.url, `${project}/issues`, `${label} issue tracker`);
+  assert.deepEqual(manifest.publishConfig, publicRegistry, `${label} publishConfig`);
   assert.equal(manifest.license, "Apache-2.0", `${label} license metadata`);
   assert.deepEqual(manifest.engines, { node: engine });
   assert.equal(manifest.type, "module");
@@ -40,7 +50,7 @@ function validate(name, manifest, files, version) {
     ? Object.fromEntries(["better-sqlite3", "mysql2", "pg"].map((driver) => [driver, { optional: true }]))
     : {});
   assert.equal(new Set(files).size, files.length, `${label} duplicate archive entry`);
-  for (const required of ["package.json", "LICENSE", "NOTICE"]) {
+  for (const required of packageFiles) {
     assert(files.includes(required), `${label} missing ${required}`);
   }
   const extraWorkers = name === "testing"
@@ -48,7 +58,7 @@ function validate(name, manifest, files, version) {
   const declared = name === "core" || name === "typeorm" ? ["NOTICE", "dist/**/*.d.ts", "dist/**/*.js"] : ["NOTICE", "dist"];
   assert.deepEqual(manifest.files, declared);
   for (const file of files) {
-    assert(["package.json", "LICENSE", "NOTICE"].includes(file)
+    assert(packageFiles.includes(file)
       || (/^dist\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+(?:\.d\.ts|\.js)$/iu.test(file)
         && !/(?:^|\/)(?:node_modules|private|fixtures|__tests__|cache)(?:\/|$)/iu.test(file))
       || extraWorkers.includes(file), `${label} unexpected archive entry ${file}`);
@@ -85,12 +95,19 @@ function assertNoPrivateKey(content) {
 function selfTest() {
   const manifest = {
     name: "@reserbase/core", version: "1.0.0", license: "Apache-2.0", type: "module",
+    description: "Booking rules", homepage: `${project}/blob/main/INSTALLATION.md`,
+    repository: { type: "git", url: `git+${project}.git`, directory: "packages/core" },
+    bugs: { url: `${project}/issues` }, publishConfig: publicRegistry,
     engines: { node: engine }, files: ["NOTICE", "dist/**/*.d.ts", "dist/**/*.js"], types: "./dist/index.d.ts",
     exports: { ".": { types: "./dist/index.d.ts", import: "./dist/index.js", default: "./dist/index.js" } },
   };
-  const files = ["package.json", "LICENSE", "NOTICE", "dist/index.js", "dist/index.d.ts"];
+  const files = [...packageFiles, "dist/index.js", "dist/index.d.ts"];
   const verify = (updates, entries = files) => validate("core", { ...manifest, ...updates }, entries, "1.0.0");
   verify({});
+  assert.throws(() => verify({ description: " " }), /description/u);
+  assert.throws(() => verify({ repository: { ...manifest.repository, directory: "packages/cli" } }), /repository/u);
+  assert.throws(() => verify({ publishConfig: { access: "restricted" } }), /publishConfig/u);
+  assert.throws(() => verify({}, files.filter((file) => file !== "README.md")), /missing README/u);
   assert.throws(() => assertNoPrivateKey("-----BEGIN PRIVATE KEY-----\n" + "A".repeat(64)),
     /private key material/u);
   assert.throws(() => verify({ license: undefined }), /license metadata/u);
@@ -310,6 +327,9 @@ async function main() {
         entries.map((entry) => entry.slice("package/".length)), version);
       assert.equal(contents("LICENSE"), license);
       assert.equal(contents("NOTICE"), notice);
+      const readme = contents("README.md");
+      assert(readme.startsWith(`# @reserbase/${name}\n`), `Incorrect README for ${name}`);
+      assert.equal(readme, await readFile(join(directory, "README.md"), "utf8"));
       const verbose = command("tar", ["-tvzf", tarball]).trim().split("\n");
       assert(verbose.every((entry) => entry.startsWith("-")), "Archive must only contain regular files");
       assertNoPrivateKey(command("tar", ["-xOzf", tarball]));

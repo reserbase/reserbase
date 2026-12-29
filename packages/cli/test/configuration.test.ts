@@ -9,7 +9,7 @@ import { createInstallationDataSource } from "../src/config/data-source.js";
 import { loadConfig, resolveInstallationConfig } from "../src/config/load-config.js";
 
 const openRoots: string[] = [];
-const releaseVersion = "0.1.0";
+const releaseVersion = "0.1.1";
 const hostPackages = [
   "@reserbase/admin",
   "@reserbase/cli",

@@ -1,6 +1,20 @@
 {
   "name": "@reserbase/next",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "description": "Next.js App Router integration for Reserbase APIs and authentication.",
+  "homepage": "https://github.com/reserbase/reserbase/blob/main/INSTALLATION.md",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reserbase/reserbase.git",
+    "directory": "packages/next"
+  },
+  "bugs": {
+    "url": "https://github.com/reserbase/reserbase/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "license": "Apache-2.0",
   "types": "./dist/index.d.ts",

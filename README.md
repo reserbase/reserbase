@@ -6,7 +6,7 @@ Reserbase is an embeddable reservation platform for Next.js applications. It run
 
 ## Quick Start
 
-Download all twelve `.tgz` packages and `SHA256SUMS` from [Reserbase v0.1.0](https://github.com/reserbase/reserbase/releases/tag/v0.1.0), or [build the archives from source](INSTALLATION.md#pack-the-packages). Keep all Reserbase packages on the same version.
+This checkout targets `0.1.1`. [Build the archives from source](INSTALLATION.md#pack-the-packages) to try it before publication. For a published version, follow the [npm registry instructions](INSTALLATION.md#install-from-the-npm-registry) or [download matching archives](INSTALLATION.md#download-the-release). Keep all Reserbase packages on the same version.
 
 The [Quick Start](docs/en/quick-start.md) installs the archives in a standalone Next.js host with SQLite. It uses the TypeScript SDK to reserve a seat, cancel the booking and verify that capacity returns.
 

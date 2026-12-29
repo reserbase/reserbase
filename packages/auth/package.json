@@ -1,6 +1,20 @@
 {
   "name": "@reserbase/auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "description": "Identity, sessions, credentials, OAuth and OpenID Connect for Reserbase.",
+  "homepage": "https://github.com/reserbase/reserbase/blob/main/docs/en/building-a-reservation-product.md",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reserbase/reserbase.git",
+    "directory": "packages/auth"
+  },
+  "bugs": {
+    "url": "https://github.com/reserbase/reserbase/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "license": "Apache-2.0",
   "types": "./dist/index.d.ts",

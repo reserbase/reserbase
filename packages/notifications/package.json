@@ -1,6 +1,20 @@
 {
   "name": "@reserbase/notifications",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "description": "Localized notification templates, SMTP delivery and signed webhooks for Reserbase.",
+  "homepage": "https://github.com/reserbase/reserbase/blob/main/OPERATIONS.md",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reserbase/reserbase.git",
+    "directory": "packages/notifications"
+  },
+  "bugs": {
+    "url": "https://github.com/reserbase/reserbase/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "license": "Apache-2.0",
   "types": "./dist/index.d.ts",

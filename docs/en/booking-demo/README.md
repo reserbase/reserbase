@@ -16,7 +16,7 @@ done
 Copy the demo into a fresh directory outside the checkout. Use the archives for direct and transitive Reserbase dependencies.
 
 ```sh
-export RESERBASE_VERSION=0.1.0
+export RESERBASE_VERSION=0.1.1
 DEMO_DIR="$(mktemp -d /tmp/reserbase-booking-demo.XXXXXX)"
 cp -R docs/en/booking-demo/. "$DEMO_DIR/"
 cd "$DEMO_DIR"

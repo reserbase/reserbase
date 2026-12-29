@@ -1,6 +1,6 @@
 # Release Reserbase packages
 
-Use the same release version across all twelve public Reserbase packages. The `0.1.0` source produces a matching set of local archives for [installation](INSTALLATION.md#pack-the-packages). Each package must contain its declared export map, Node.js range, external peers, build output, the [Apache License 2.0](LICENSE), and the [Reserbase notice](NOTICE).
+Use the same release version across all twelve public Reserbase packages. The `0.1.1` source produces a matching set of local archives for [installation](INSTALLATION.md#pack-the-packages). Each package must contain its declared export map, Node.js range, external peers, build output, the [Apache License 2.0](LICENSE), and the [Reserbase notice](NOTICE).
 
 Use major versions for incompatible public changes, minor versions for compatible additions, and patch versions for compatible fixes. Review REST and generated SDK compatibility, exported package entry points, host configuration, peer ranges, and migration and persisted-data compatibility when selecting a version. An upgrade can need a separate migration even when the public API is compatible. Describe deployment order, required host changes, and rollback limits for affected versions.
 
@@ -22,6 +22,30 @@ If verification stops after writing its manifest, keep the evidence directory an
 The completed receipt records the archive directory relative to the evidence directory. Inspect those archives and verify their SHA-256 digests against the package receipt before authorizing publication of those files. A repack requires its own digest comparison.
 
 For a GitHub release, tag the verified commit, attach the twelve verified archives and a `SHA256SUMS` file, and check the downloads against the receipt. Publishing to a package registry requires registry credentials and separate authorization.
+
+## Prepare an npm release
+
+Use the exact archives listed in the completed release receipt. A GitHub organization and an npm scope have separate permissions. Check `npm whoami --registry=https://registry.npmjs.org/` and confirm permission to create public packages under `@reserbase`. For existing names, confirm write access and check the target version with `npm view`. An anonymous 404 does not establish ownership.
+
+Set `PACKS_DIR` to the verified archive directory and run the following rehearsal outside the workspace. It stops on the first missing archive or failed dry run. The sequence places runtime dependencies before their consumers.
+
+```sh
+(
+  set -eu
+  cd "${PACKS_DIR:?Set PACKS_DIR to the verified archive directory}"
+  version=0.1.1
+  for name in core sdk testing auth caldav notifications payments typeorm admin server cli next; do
+    archive="./reserbase-$name-$version.tgz"
+    test -f "$archive"
+    npm publish "$archive" --dry-run --ignore-scripts --access public \
+      --registry=https://registry.npmjs.org/ --json
+  done
+)
+```
+
+Record the reported package IDs and SHA-512 integrity values. A dry run does not test registry write access. After approval, publish each verified tarball in the same order with the approved distribution tag. Confirm its `dist.integrity` against the rehearsal before proceeding. If publication stops, compare the versions already on npm with the receipt before continuing. Stop on any mismatch. Never rebuild files for an existing name and version.
+
+After all twelve packages are visible, repeat the [registry installation](INSTALLATION.md#install-from-the-npm-registry) in a clean host without workspace links or local overrides. Check `npm ls` and run the CLI preview before announcing the release.
 
 ## GitHub Actions
 

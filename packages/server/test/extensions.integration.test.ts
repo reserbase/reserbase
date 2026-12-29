@@ -289,7 +289,7 @@ function server(registry: ReturnType<typeof runtimeFixture>["registry"]) {
     core: {
       compatibility: {
         packageName: "@reserbase/core",
-        packageVersion: "0.1.0",
+        packageVersion: "0.1.1",
       },
       async resolveRequestContext(request) { return requestContext(request); },
       async health() { return { components: [] }; },
