@@ -249,7 +249,68 @@ const tagEvent = {
   GITHUB_EVENT_NAME: "push",
   GITHUB_REPOSITORY: "reserbase/reserbase",
   GITHUB_REF: "refs/tags/v0.1.2",
+  RELEASE_CI_TOKEN: "test-only",
 };
+
+const ciRun = {
+  id: 271, run_attempt: 2, event: "push", head_branch: "main", head_sha: context.candidate.commit,
+  repository: { full_name: tagEvent.GITHUB_REPOSITORY }, head_repository: { full_name: tagEvent.GITHUB_REPOSITORY },
+  path: ".github/workflows/ci.yml", status: "completed", conclusion: "success",
+};
+const ciJob = {
+  name: "verify", run_id: ciRun.id, run_attempt: ciRun.run_attempt, head_sha: ciRun.head_sha,
+  status: "completed", conclusion: "success",
+};
+const ciRuns = { total_count: 1, workflow_runs: [ciRun] };
+const ciJobs = { total_count: 1, jobs: [ciJob] };
+
+function githubEvidence(override: Record<string, unknown> = {}) {
+  const responses: Record<string, unknown> = {
+    "commits/refs%2Ftags%2Fv0.1.2": { sha: ciRun.head_sha },
+    [runList]: ciRuns,
+    [attemptJobs]: ciJobs,
+    "actions/runs/271": ciRun,
+    ...override,
+  };
+  return async (url: string, options: RequestInit) => {
+    const base = "https://api.github.com/repos/reserbase/reserbase/";
+    expect(url.startsWith(base)).toBe(true);
+    expect(options.redirect).toBe("error");
+    expect(new Headers(options.headers).get("authorization")).toBe("Bearer test-only");
+    const value = responses[url.slice(base.length)];
+    if (!value) throw new Error("Unexpected CI lookup");
+    return value instanceof Response ? value : Response.json(value);
+  };
+}
+
+const runList = `actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${ciRun.head_sha}&per_page=2`;
+const attemptJobs = "actions/runs/271/attempts/2/jobs";
+test.each([
+  ["missing CI", runList, { total_count: 0, workflow_runs: [] }],
+  ["ambiguous CI", runList, { total_count: 2, workflow_runs: [ciRun, ciRun] }],
+  ["missing job", attemptJobs, { total_count: 0, jobs: [] }],
+  ["moved tag", "commits/refs%2Ftags%2Fv0.1.2", { sha: "b".repeat(40) }],
+  ["API failure", runList, new Response("unavailable", { status: 503 })],
+  ["malformed JSON", runList, new Response("bad")],
+  ["rerun during lookup", "actions/runs/271", { ...ciRun, run_attempt: 3 }],
+  ["cancelled during lookup", "actions/runs/271", { ...ciRun, conclusion: "cancelled" }],
+  ...[
+    { conclusion: "failure" }, { conclusion: "cancelled" }, { conclusion: null }, { status: "in_progress" },
+    { event: "pull_request" }, { head_branch: "other" }, { head_sha: "b".repeat(40) },
+    { head_repository: { full_name: "other/reserbase" } }, { path: ".github/workflows/release.yml" },
+  ].map((change) => [JSON.stringify(change), runList, { ...ciRuns, workflow_runs: [{ ...ciRun, ...change }] }]),
+  ...[
+    { conclusion: "skipped" }, { conclusion: "failure" }, { status: "queued" }, { name: "other" },
+    { run_attempt: 1 }, { run_id: 272 }, { head_sha: "b".repeat(40) },
+  ].map((change) => [JSON.stringify(change), attemptJobs, { ...ciJobs, jobs: [{ ...ciJob, ...change }] }]),
+])("blocks all npm submissions for %s", async (_name, key, value) => {
+  const { stageHostedPackages } = await import("../scripts/hosted-release.mjs");
+  let calls = 0;
+  await expect(stageHostedPackages(join(input, "prepare"), context, {
+    ...tagEvent, PREPARATION_SHA256: preparationSha256,
+  }, () => { calls++; }, githubEvidence({ [String(key)]: value }))).rejects.toThrow();
+  expect(calls).toBe(0);
+});
 
 test("stages only the verified archives in dependency order after aggregation", async () => {
   const { stageHostedPackages } = await import("../scripts/hosted-release.mjs");
@@ -257,7 +318,7 @@ test("stages only the verified archives in dependency order after aggregation", 
   const calls: string[][] = [];
   await stageHostedPackages(join(input, "prepare"), context, {
     ...tagEvent, PREPARATION_SHA256: summary.receipts.prepare,
-  }, (args: string[]) => { calls.push(args); });
+  }, (args: string[]) => { calls.push(args); }, githubEvidence());
   const order = ["core", "sdk", "testing", "auth", "caldav", "notifications", "payments", "typeorm", "admin", "server", "cli", "next"];
   expect(calls).toEqual(order.map((name) => [
     "stage", "publish", join(input, "prepare", "packages", `reserbase-${name}-0.1.2.tgz`),
@@ -271,6 +332,7 @@ test.each([
   { GITHUB_REF: "refs/heads/v0.1.2" },
   { GITHUB_REF: "refs/tags/v0.1.2-rc.1" },
   { GITHUB_REF: "refs/tags/v0.1.3" },
+  { RELEASE_CI_TOKEN: "" },
   { PREPARATION_SHA256: "" },
   { PREPARATION_SHA256: digest("wrong receipt") },
 ])("rejects incompatible npm staging context %j before sending any files", async (update) => {
@@ -278,7 +340,7 @@ test.each([
   let calls = 0;
   await expect(stageHostedPackages(join(input, "prepare"), context, {
     ...tagEvent, PREPARATION_SHA256: preparationSha256, ...update,
-  }, () => { calls++; })).rejects.toThrow();
+  }, () => { calls++; }, githubEvidence())).rejects.toThrow();
   expect(calls).toBe(0);
 });
 
@@ -288,7 +350,7 @@ test("checks the entire archive set before the first upload", async () => {
   let calls = 0;
   await expect(stageHostedPackages(join(input, "prepare"), context, {
     ...tagEvent, PREPARATION_SHA256: preparationSha256,
-  }, () => { calls++; })).rejects.toThrow(/digest changed/);
+  }, () => { calls++; }, githubEvidence())).rejects.toThrow(/digest changed/);
   expect(calls).toBe(0);
 });
 
@@ -297,6 +359,6 @@ test("stops staging on the first npm error", async () => {
   let calls = 0;
   await expect(stageHostedPackages(join(input, "prepare"), context, {
     ...tagEvent, PREPARATION_SHA256: preparationSha256,
-  }, () => { if (++calls === 2) throw new Error("registry refused"); })).rejects.toThrow("registry refused");
+  }, () => { if (++calls === 2) throw new Error("registry refused"); }, githubEvidence())).rejects.toThrow("registry refused");
   expect(calls).toBe(2);
 });

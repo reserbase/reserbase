@@ -107,10 +107,25 @@ it("limits OIDC to staging verified packages on tag creation", () => {
   expect(job).toBeDefined();
   expect(workflow.match(/id-token: write/gu)).toHaveLength(1);
   for (const required of [
-    "needs: aggregate", "github.event_name == 'push'", "github.event.created",
+    "needs: aggregate", "needs.aggregate.result == 'success'", "needs.aggregate.outputs.preparation_sha256 != ''",
+    "github.event_name == 'push'", "github.event.created",
     "github.ref_type == 'tag'", "github.repository == 'reserbase/reserbase'",
     "environment: npm-stage", "id-token: write", "persist-credentials: false",
     "needs.aggregate.outputs.preparation_sha256", "name: prepare", "hosted-release.mjs npm-stage",
   ]) expect(job).toContain(required);
   expect(job).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|npm publish|always\(\).*github\.event_name/u);
+});
+
+it("checks main CI before preparing a tag and checks again with read-only Actions access when staging", () => {
+  const workflow = readFileSync(resolve(import.meta.dirname, "../.github/workflows/release.yml"), "utf8");
+  const prepare = workflow.split("\n  prepare:\n")[1]!.split("\n  verify:\n")[0]!;
+  const stage = workflow.split("\n  npm-stage:\n")[1]!.split("\n  manual:\n")[0]!;
+  expect(prepare).toMatch(/if: github.event_name == 'push'[\s\S]+node scripts\/verify-release-ci\.mjs[\s\S]+hosted-release\.sh prepare/u);
+  for (const job of [prepare, stage]) {
+    expect(job).toContain("actions: read");
+    expect(job).toContain("RELEASE_CI_TOKEN: ${{ github.token }}");
+    expect(job).not.toContain("continue-on-error");
+  }
+  expect(workflow.match(/RELEASE_CI_TOKEN:/gu)).toHaveLength(2);
+  expect(workflow).not.toContain("actions: write");
 });

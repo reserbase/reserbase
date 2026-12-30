@@ -8,6 +8,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 
 import { lambdaArtifactProof, privateOutputDirectory } from "./build-reference-lambda.mjs";
 import { ReleaseCommandError } from "./release-diagnostics.mjs";
+import { requireReleaseCI } from "./verify-release-ci.mjs";
 import { archiveSource } from "./verify-representative-scenarios.mjs";
 import {
   assertReleaseCoverage, createReleaseExecutor, databaseCoverage, executeReleaseSteps, packageProof, releaseSteps,
@@ -219,7 +220,7 @@ async function readPreparation(input, context) {
   return { receipt, sha256, packages: { proof, directory } };
 }
 
-export async function stageHostedPackages(input, context, env, stage) {
+export async function stageHostedPackages(input, context, env, stage, request) {
   assert(env.GITHUB_EVENT_NAME === "push" && env.GITHUB_REPOSITORY === "reserbase/reserbase"
     && /^refs\/tags\/v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.test(env.GITHUB_REF),
   "npm staging requires a stable release tag in reserbase/reserbase");
@@ -234,6 +235,7 @@ export async function stageHostedPackages(input, context, env, stage) {
   const files = new Map(archives.map((item) => [item.package, item.filename]));
   const names = order.map((name) => `@reserbase/${name}`);
   requireEvidenceKeys([...files.keys()].sort(), [...names].sort());
+  await requireReleaseCI(context.candidate.commit, env, request);
   for (const name of names) {
     await stage(["stage", "publish", join(packages.directory, files.get(name)),
       "--access=public", "--tag=latest", "--ignore-scripts", "--registry=https://registry.npmjs.org/"]);
@@ -391,8 +393,10 @@ async function main() {
     assert(process.env.ACTIONS_ID_TOKEN_REQUEST_URL && process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
       "npm staging requires GitHub Actions OIDC");
     const { context } = await hostedContext();
+    const npmEnvironment = { ...process.env };
+    delete npmEnvironment.RELEASE_CI_TOKEN;
     await stageHostedPackages(await outsideCheckout(values.input), context, process.env, (args) =>
-      execFileSync("npm", args, { cwd: root, stdio: "inherit" }));
+      execFileSync("npm", args, { cwd: root, stdio: "inherit", env: npmEnvironment }));
     return;
   }
   assert(extra.length === 0 && (job === "aggregate" || job === "delivery" || Object.hasOwn(groups, job)),

@@ -26,6 +26,9 @@ concurrency:
 jobs:
   prepare:
     name: Verify public contents and pack archives
+    permissions:
+      contents: read
+      actions: read
     if: ${{ github.event.repository.visibility == 'public' && (github.event_name == 'push' || inputs.mode == 'full') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -40,6 +43,12 @@ jobs:
         uses: ./.github/actions/setup
         with:
           install-dependencies: 'false'
+
+      - name: Require successful main CI for the tagged commit
+        if: github.event_name == 'push'
+        env:
+          RELEASE_CI_TOKEN: ${{ github.token }}
+        run: node scripts/verify-release-ci.mjs
 
       - id: storage
         uses: ./.github/actions/release-directory
@@ -188,6 +197,7 @@ jobs:
     name: Stage verified archives for npm approval
     needs: aggregate
     if: >-
+      needs.aggregate.result == 'success' && needs.aggregate.outputs.preparation_sha256 != '' &&
       github.repository == 'reserbase/reserbase' && github.event.repository.visibility == 'public' &&
       github.event_name == 'push' && github.event.created && github.ref_type == 'tag' &&
       startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-') && !contains(github.ref_name, '+')
@@ -195,6 +205,7 @@ jobs:
     environment: npm-stage
     permissions:
       contents: read
+      actions: read
       id-token: write
     timeout-minutes: 15
     steps:
@@ -223,6 +234,7 @@ jobs:
 
       - name: Verify archive digests and submit for npm approval
         env:
+          RELEASE_CI_TOKEN: ${{ github.token }}
           PREPARATION_SHA256: ${{ needs.aggregate.outputs.preparation_sha256 }}
           RELEASE_DIRECTORY: ${{ steps.storage.outputs.path }}
         run: node scripts/hosted-release.mjs npm-stage --input "$RELEASE_DIRECTORY/prepare"

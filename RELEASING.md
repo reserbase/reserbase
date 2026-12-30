@@ -29,7 +29,11 @@ For a GitHub release, tag the verified commit, attach the twelve verified archiv
 
 ## Stage an npm release
 
-Create the GitHub environment `npm-stage` in `reserbase/reserbase`. Under **Deployment branches and tags**, allow only tags matching `v*`. Restrict creation of release tags to maintainers. For each public package, configure an [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) with the following settings.
+Wait for the [CI workflow](.github/workflows/ci.yml) triggered by the push to `main` to succeed on the exact release commit before tagging. The repository blocks force pushes and deletion of `main`. Only organization administrators can create `v*` tags. The repository blocks updates and deletion of those tags.
+
+Tag verification checks the tag's commit and requires one matching push run and a successful `verify` job in its latest attempt. The staging job repeats the check immediately before the first npm submission. A failed, cancelled, skipped or unfinished check, ambiguous or missing evidence, or a GitHub API error blocks submission. For a transient failure, rerun the original push CI on the same commit, then rerun the failed release jobs. A manual CI run cannot replace the push run. For a source fix, use a new commit and a new version tag.
+
+Create the GitHub environment `npm-stage` in `reserbase/reserbase`. Under **Deployment branches and tags**, allow only tags matching `v*`. For each public package, configure an [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) with the following settings.
 
 | Field | Value |
 | --- | --- |
