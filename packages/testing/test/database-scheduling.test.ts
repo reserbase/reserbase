@@ -64,3 +64,19 @@ test("does not schedule work after cancellation", async () => {
   await expect(runDatabaseRepresentativeRows(target, { ...options, signal }, ["headless"])).rejects.toThrow("cancelled");
   expect(runReleaseScenario).not.toHaveBeenCalled();
 });
+
+test("identifies the failing row even when its batch cannot publish any successful receipts", async () => {
+  const failed: string[] = [];
+  const observed: string[] = [];
+  vi.mocked(runReleaseScenario).mockImplementation(async ({ row }) => {
+    if (releaseScenarioKey(row) === releaseScenarioKey(rows[0]!)) throw new Error("fixture failed");
+    return receipt(row);
+  });
+  await expect(runDatabaseRepresentativeRows(target, {
+    ...options,
+    onFailure: (key: string) => { failed.push(key); },
+    observe: ({ key }) => { observed.push(key); },
+  }, ["headless"])).rejects.toThrow("fixture failed");
+  expect(failed).toEqual([releaseScenarioKey(rows[0]!)]);
+  expect(observed).toEqual([]);
+});

@@ -23,6 +23,8 @@ services:
       - --max-connections=64
     environment:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+      # Bound allocator arenas when parallel tests repeatedly create and drop schemas.
+      MALLOC_ARENA_MAX: "2"
     ports:
       - "127.0.0.1:${RESERBASE_MYSQL_PORT:-53306}:3306"
     healthcheck:

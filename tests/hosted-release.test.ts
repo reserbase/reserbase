@@ -45,9 +45,13 @@ const claims: Record<string, unknown> = {
     })),
   },
   "database-main": {
-    sha256: digest("main database ledger"), gates: 9, sqliteMigrations: 26, representative: 273,
-    targets: ["postgres-schema", "mysql-database", "sqlite-prefix"],
-    surfaces: { headless: 79, browser: 23, protocol: 10, contention: 161 },
+    sha256: digest("main database ledger"), gates: 6, sqliteMigrations: 26, representative: 136,
+    targets: ["mysql-database", "sqlite-prefix"],
+    surfaces: { headless: 47, browser: 0, protocol: 5, contention: 84 },
+  },
+  "database-postgres": {
+    sha256: digest("postgres ledger"), gates: 3, representative: 137,
+    targets: ["postgres-schema"], surfaces: { headless: 32, browser: 23, protocol: 5, contention: 77 },
   },
   "database-prefix": {
     sha256: digest("prefix database ledger"), gates: 3, representative: 127,
@@ -62,6 +66,7 @@ const jobSteps = {
   prepare: obligations.slice(0, 2),
   "runtime-current": ["runtime-verification"],
   "runtime-minimum": ["runtime-verification"],
+  "database-postgres": ["database-verification"],
   "database-main": ["database-verification"],
   "database-prefix": ["database-verification"],
   applications: ["delivery-browser", ...obligations.slice(4, 13), "delivery-postgres", "delivery-mysql"],
@@ -112,7 +117,8 @@ test("hosted execution prioritizes delivery while preserving the explicit applic
 test.each([
   ["runtime-current", ["--runtime", "current"]],
   ["runtime-minimum", ["--runtime", "minimum"]],
-  ["database-main", ["--target", "postgres-schema", "--target", "mysql-database", "--target", "sqlite-prefix"]],
+  ["database-postgres", ["--target", "postgres-schema"]],
+  ["database-main", ["--target", "mysql-database", "--target", "sqlite-prefix"]],
   ["database-prefix", ["--target", "mysql-prefix"]],
 ] as const)("uses only the fixed selector for %s", (job, expected) => {
   const [{ invocation }] = hostedReleaseSteps(job, input);
@@ -126,7 +132,7 @@ test("aggregates compatible same-run retry receipts in local release order", asy
   expect(result.receipts.prepare).toBe(preparationSha256);
 });
 
-test.each(["runtime-current", "runtime-minimum", "database-main", "database-prefix", "benchmark"])(
+test.each(["runtime-current", "runtime-minimum", "database-main", "database-postgres", "database-prefix", "benchmark"])(
   "requires the %s release job", async (job) => {
     await rm(join(input, job), { recursive: true });
     await expect(aggregateHostedReceipts(input, context)).rejects.toThrow();
@@ -192,7 +198,7 @@ test("rejects identical database partition receipts under different job names", 
   await expect(aggregateHostedReceipts(input, context)).rejects.toThrow(/database coverage/i);
 });
 
-test("rejects a reused database ledger digest even when both target lists are present", async () => {
+test("rejects a reused database ledger digest even when all target lists are present", async () => {
   const [step] = receipt("database-prefix", preparationSha256).steps;
   await writeReceipt("database-prefix", { steps: [{ ...step, proof: {
     ...claims["database-prefix"] as object, sha256: digest("main database ledger"),

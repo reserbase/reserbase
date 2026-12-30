@@ -92,20 +92,22 @@ Code changes retain type checks, package boundaries and product unit tests. The 
 | Other recognized package source | Build all hosts. Omit build and process verification tests. Keep database integration on pushes to `main`. |
 | Tooling, shared configuration, unrecognized inputs or an uncertain comparison | Build all hosts and run all unit tests. Keep database integration on pushes to `main`. |
 
-Run CI manually for the full routine suite. Release verification runs independently of the change classifier.
+Run CI manually for the full routine suite. Database integration runs up to two test files at a time. They share one PostgreSQL service and one MySQL service for the job. Each fixture owns its database or SQLite file. Release verification runs independently of the change classifier.
 
 ### Release verification modes
 
-`full` checks the public source and packs the twelve archives once. Six jobs can then run independently.
+`full` checks the public source and packs the twelve archives once. Seven jobs can then run independently.
 
-- `runtime-current` and `runtime-minimum` each verify a clean source snapshot against all database engines. The minimum runtime runs the compatibility checks and installs the prepared archives in a downstream host.
-- `database-main` covers PostgreSQL schemas, MySQL databases and SQLite prefixes. `database-prefix` covers MySQL table prefixes. Both run migrations, functional scenarios and contention checks.
+- `runtime-current` and `runtime-minimum` each verify a clean source snapshot against all database engines. The current runtime runs the process lifecycle tests serially, separately from integration tests. The minimum runtime runs the compatibility checks and installs the prepared archives in a downstream host.
+- `database-postgres` covers PostgreSQL schemas and the representative browser scenarios. `database-main` covers MySQL databases and SQLite prefixes. `database-prefix` covers MySQL table prefixes. All three run migrations, functional scenarios and contention checks.
 - `applications` checks the delivery browser flows first, then verifies the SDK, examples, Lambda, authentication, CalDAV and delivery integrations.
 - `benchmark` runs the reference workloads in isolation.
 
 The runtime and database jobs verify the downloaded archives against the preparation receipt. The final job requires both runtimes, all four database targets and matching evidence for all 17 checks.
 
-On failure, inspect the step, phase and case identifier in the job log. Rerun failed jobs within the same workflow run to retain successful results. Start a full run if the prepared archives or receipts have expired, or if the source has changed.
+On failure, inspect the step and phase in the job log. Look for `matrix-failure:` lines identifying the last runtime check, failed database phase, suite, representative scenario or tracked test file. These identifiers depend on how far the command progressed. The log omits test titles and raw database errors. Compare `matrix-timing:` lines for elapsed milliseconds by database phase and target.
+
+Rerun failed jobs within the same workflow run to retain successful results. Start a full run if the prepared archives or receipts have expired, or if the source has changed.
 
 For manual runs, `delivery-only` builds the reference host and diagnoses the delivery browser flows without producing a release result. Use `serial` to run the complete local sequence on a single hosted runner.
 

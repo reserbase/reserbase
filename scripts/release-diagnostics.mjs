@@ -1,5 +1,7 @@
 import { constants } from "node:os";
+import { stripVTControlCharacters } from "node:util";
 
+import { databaseFunctionalCommands, databasePhases, databaseTargets, planFunctionalBatches } from "./run-stage-6-database-functional.mjs";
 import { STAGE_5_1_REQUIRED_BROWSER_CASE_IDS } from "./verify-stage-5.mjs";
 
 export const releaseStepIds = Object.freeze([
@@ -31,6 +33,44 @@ function isDiagnostic(record) {
 
 function stdout(line) {
   process.stdout.write(line);
+}
+
+export function publishDatabaseTimings(records, write = stdout) {
+  for (const { type, phase, target, state, startedAt, completedAt } of records) {
+    if (type !== "gate" || !databasePhases.includes(phase)
+      || typeof target !== "string" || !Object.hasOwn(databaseTargets, target)
+      || !["passed", "failed"].includes(state)) continue;
+    const duration = Date.parse(completedAt) - Date.parse(startedAt);
+    if (Number.isSafeInteger(duration) && duration >= 0) {
+      write(`matrix-timing:${phase}/${target}:${state}:${duration}ms\n`);
+    }
+  }
+}
+
+// Child output can contain request data and credentials. Reconstruct only
+// bounded identifiers, never the error text, test titles or absolute paths.
+export function publishMatrixFailure(log, tracked, write = stdout) {
+  const failures = new Set();
+  const suites = new Set(Object.entries(databaseTargets).flatMap(([key, target]) =>
+    planFunctionalBatches(databaseFunctionalCommands({ key, ...target })).map(({ id }) => id)));
+  let runtime;
+  for (const raw of log.split("\n")) {
+    if (raw.length > 4096) continue;
+    const line = stripVTControlCharacters(raw).trim();
+    if (/^runtime-check:(install|native|build|types|tests|consumer|boundaries)$/u.test(line)) runtime = line;
+    const gate = /^\[([a-z]+)\/([a-z-]+)\] failed$/u.exec(line);
+    if (gate && databasePhases.includes(gate[1]) && Object.hasOwn(databaseTargets, gate[2])) {
+      failures.add(`${gate[1]}/${gate[2]}`);
+    }
+    const suite = /^matrix-suite:([a-z0-9+-]+)$/u.exec(line)?.[1];
+    if (suites.has(suite)) failures.add(`suite:${suite}`);
+    const scenario = /^scenario-failed:((?:meeting-room|auto-service|salon|clinic|museum|academy)\/(?:postgres|mysql|mysql-database|sqlite)\/(?:headless|browser|protocol|contention)\/(?:MR|VS|SA|CL|MU|AC|CX|CC)-\d{2})$/u.exec(line);
+    if (scenario) failures.add(`scenario:${scenario[1]}`);
+    const file = /^FAIL\s+(?:(?:\|[\w-]+\||unit|integration|lifecycle)\s+)?((?:[\w-]+\/)+[\w.-]+\.test\.tsx?)(?:\s|$)/u.exec(line)?.[1];
+    if (file && tracked.has(file)) failures.add(`file:${file}`);
+  }
+  if (runtime) write(`matrix-failure:${runtime}\n`);
+  for (const failure of failures) write(`matrix-failure:${failure}\n`);
 }
 
 export function publishBenchmarkFailure(output, write = stdout) {

@@ -8,14 +8,14 @@ mkdir "$release_directory/tmp"
 export TMPDIR="$release_directory/tmp"
 
 case "$mode" in
-  runtime-current|runtime-minimum|database-main|database-prefix|applications|benchmark|serial)
+  runtime-current|runtime-minimum|database-postgres|database-main|database-prefix|applications|benchmark|serial)
     docker compose version
     test "$(docker info --format '{{.CgroupVersion}}')" = 2
     ;;
 esac
 
 case "$mode" in
-  database-main|applications|delivery|serial)
+  database-postgres|applications|delivery|serial)
     test -x /usr/bin/google-chrome
     socket_directory="$(mktemp -d /tmp/rb.XXXXXX)"
     trap 'rm -rf -- "$socket_directory"' EXIT
@@ -60,7 +60,7 @@ case "$mode" in
   prepare|applications|benchmark)
     node scripts/hosted-release.mjs "$mode" "${work[@]}" "${output[@]}"
     ;;
-  runtime-current|runtime-minimum|database-main|database-prefix)
+  runtime-current|runtime-minimum|database-postgres|database-main|database-prefix)
     node scripts/hosted-release.mjs "$mode" "${work[@]}" "${output[@]}" --input "$release_directory/prepare"
     ;;
   aggregate)

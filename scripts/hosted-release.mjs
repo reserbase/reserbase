@@ -19,6 +19,7 @@ const groups = {
   prepare: ["public-contents", "package-contents"],
   "runtime-current": ["runtime-verification"],
   "runtime-minimum": ["runtime-verification"],
+  "database-postgres": ["database-verification"],
   "database-main": ["database-verification"],
   "database-prefix": ["database-verification"],
   applications: [
@@ -30,7 +31,8 @@ const groups = {
 const selections = {
   "runtime-current": { runtimeSelection: "current" },
   "runtime-minimum": { runtimeSelection: "minimum" },
-  "database-main": { databaseTargets: ["postgres-schema", "mysql-database", "sqlite-prefix"] },
+  "database-postgres": { databaseTargets: ["postgres-schema"] },
+  "database-main": { databaseTargets: ["mysql-database", "sqlite-prefix"] },
   "database-prefix": { databaseTargets: ["mysql-prefix"] },
 };
 const preparations = {

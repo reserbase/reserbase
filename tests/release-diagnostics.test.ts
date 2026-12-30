@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { assertSQLiteDeploymentDocumentation } from "../scripts/sqlite-release-documentation.mjs";
 import {
@@ -122,4 +122,74 @@ test("preserves the original failure when teardown also fails", async () => {
   await expect(withReleaseCleanup(() => Promise.reject(primary), cleanup)).rejects.toBe(primary);
   expect(cleaned).toBe(true);
   await expect(withReleaseCleanup(() => Promise.resolve(), cleanup)).rejects.toBe(teardown);
+});
+
+test("matrix failures expose only known phases, scenario keys and tracked test files", async () => {
+  const { publishMatrixFailure } = await import("../scripts/release-diagnostics.mjs");
+  const output: string[] = [];
+  publishMatrixFailure([
+    "runtime-check:build", "runtime-check:tests", "runtime-check:" + fakeSecret,
+    "[contention/postgres-schema] failed",
+    "scenario-failed:salon/postgres/contention/CC-01",
+    "scenario-failed:salon/postgres/contention/" + fakeSecret,
+    "scenario-failed:unknown/postgres/contention/CC-01",
+    " FAIL  |unit| tests/ci-scope.test.ts > " + fakeSecret,
+    " FAIL  |unit| tests/ci-scope.test.ts > repeated case",
+    " FAIL  |integration| tests/" + fakeSecret + ".test.ts > confidential",
+    " FAIL  |unit| /tmp/secret.test.ts", " FAIL  tests/../../secret.test.ts",
+    " FAIL  |unit| tests/ci-scope.test.ts::warning::bad",
+    " FAIL  tests/ci-scope.test.tsx > other",
+    " FAIL  tests/example.test.ts",
+    "[functional/" + fakeSecret + "] failed",
+  ].join("\n"), new Set(["tests/ci-scope.test.ts", "tests/example.test.ts", "/tmp/secret.test.ts", "tests/../../secret.test.ts"]),
+  (line: string) => output.push(line));
+  expect(output).toEqual([
+    "matrix-failure:runtime-check:tests\n",
+    "matrix-failure:contention/postgres-schema\n",
+    "matrix-failure:scenario:salon/postgres/contention/CC-01\n",
+    "matrix-failure:file:tests/ci-scope.test.ts\n",
+    "matrix-failure:file:tests/example.test.ts\n",
+  ]);
+});
+
+test("the database executor keeps raw child output private and preserves the failed exit", async () => {
+  const { createReleaseExecutor } = await import("../scripts/verify-release.mjs");
+  const directory = await mkdtemp(join(tmpdir(), "reserbase-executor-"));
+  const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  vi.stubEnv("GIT_DIR", join(directory, "missing-index"));
+  try {
+    const execute = createReleaseExecutor(directory, new AbortController().signal, process.env);
+    const lines = [
+      "matrix-suite:reservation-engine", "matrix-suite:" + fakeSecret,
+      " FAIL  integration  packages/typeorm/test/stage-2-matrix.integration.test.ts > " + fakeSecret,
+      "[functional/mysql-prefix] failed",
+    ];
+    await expect(execute("database-verification", [
+      "-e", `console.error(${JSON.stringify(lines.join("\n"))}); process.exitCode = 7;`,
+    ], process.execPath)).rejects.toMatchObject({ exitCode: 7 });
+    expect(write.mock.calls.map(([line]) => line)).toEqual([
+      "matrix-failure:suite:reservation-engine\n",
+      "matrix-failure:functional/mysql-prefix\n",
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+    write.mockRestore();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("database timings identify the slow target without dumping private receipt fields", async () => {
+  const { publishDatabaseTimings } = await import("../scripts/release-diagnostics.mjs");
+  const output: string[] = [];
+  const gate = { type: "gate", phase: "functional", target: "mysql-prefix", state: "passed",
+    startedAt: "2026-12-29T15:35:10.416Z", completedAt: "2026-12-29T15:41:14.015Z", proof: fakeSecret };
+  publishDatabaseTimings([
+    gate, { ...gate, phase: "migration", target: "postgres-schema", state: "failed" },
+    { ...gate, state: "started" }, { ...gate, type: "resource" }, { ...gate, phase: fakeSecret },
+    { ...gate, target: fakeSecret }, { ...gate, completedAt: "bad" }, { ...gate, startedAt: gate.completedAt, completedAt: gate.startedAt },
+  ], (line: string) => output.push(line));
+  expect(output).toEqual([
+    "matrix-timing:functional/mysql-prefix:passed:363599ms\n",
+    "matrix-timing:migration/postgres-schema:failed:363599ms\n",
+  ]);
 });

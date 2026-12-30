@@ -98,7 +98,7 @@ describe("CI scope", () => {
     ["unclassified Markdown", "other.md"],
     ["unclassified documentation image", "docs/assets/other.png"],
   ])("runs full CI for a %s change", (_label, path) => {
-    write(path);
+    write(path, path === "package.json" ? '{"private":true}\n' : undefined);
     expect(push(commit())).toBe("scope=full");
   });
 
@@ -431,4 +431,21 @@ describe("actual Vitest collection", () => {
       complete.filter((path) => ![...processTests, profileTest].includes(path)).sort(),
     );
   });
+});
+
+it("isolates lifecycle tests in the release run without losing or duplicating unit files", () => {
+  function files(config: string) {
+    const result = spawnSync(process.execPath, [
+      "node_modules/vitest/vitest.mjs", "list", "--config", config, "--filesOnly",
+    ], { cwd: root, encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim().split("\n").filter((line) => /^\[(unit|lifecycle)\] /u.test(line));
+  }
+  const baseline = files("vitest.config.ts");
+  const release = files("vitest.release.config.mjs");
+  const paths = (lines: string[]) => lines.map((line) => line.replace(/^\[\w+\] /u, "")).sort();
+  expect(paths(release)).toEqual(paths(baseline));
+  expect(paths(release.filter((line) => line.startsWith("[lifecycle] ")))).toEqual([
+    "packages/testing/test/owned-process.test.ts", "tests/verification-process.test.ts",
+  ]);
 });

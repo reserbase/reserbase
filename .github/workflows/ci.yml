@@ -105,7 +105,7 @@ jobs:
           import { command, withDatabases } from './scripts/verify-representative-scenarios.mjs';
 
           await withDatabases(['postgres', 'mysql'], () => {}, ({ environment }) =>
-            command('pnpm', ['test:integration', '--no-file-parallelism'], {
+            command('pnpm', ['test:integration', '--maxWorkers=2', '--no-allowOnly'], {
               ...environment,
               RESERBASE_TEST_DIALECTS: 'postgres,mysql,sqlite',
             }),

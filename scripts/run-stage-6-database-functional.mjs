@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import { relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+export const databaseTargets = {
+  "postgres-schema": { dialect: "postgres", namespaceStrategy: "schema", cases: [32, 23, 5, 77] },
+  "mysql-database": { dialect: "mysql", namespaceStrategy: "database", cases: [2, 0, 0, 7] },
+  "mysql-prefix": { dialect: "mysql", namespaceStrategy: "prefix", cases: [45, 0, 5, 77] },
+  "sqlite-prefix": { dialect: "sqlite", namespaceStrategy: "prefix", cases: [45, 0, 5, 77] },
+};
+export const databasePhases = ["migration", "functional", "contention"];
+
 const referenceConfig = ["--config", "apps/reference-next/vitest.config.ts"];
 const isolatedFiles = ["--no-file-parallelism", "--isolate"];
 const sqliteServerSuites = [

@@ -22,7 +22,14 @@ let unitProjects = 0;
 const configured = projects.map((project) => {
   if (typeof project !== "object" || !("test" in project) || project.test?.name !== "unit") return project;
   unitProjects++;
-  return { ...project, test: { ...project.test, exclude: [...(project.test.exclude ?? []), ...additionalExcludes] } };
+  return {
+    ...project,
+    test: {
+      ...project.test,
+      ...(narrowed ? { globalSetup: [] } : {}),
+      exclude: [...(project.test.exclude ?? []), ...additionalExcludes],
+    },
+  };
 });
 assert.equal(unitProjects, 1, "Expected one unit verification project");
 

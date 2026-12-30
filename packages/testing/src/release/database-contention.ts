@@ -4,6 +4,7 @@ import type { ReleaseDatabaseTarget } from "./database-matrix.js";
 import {
   assertReleaseScenarioExecutions,
   assertReleaseScenarioRegistry,
+  releaseScenarioKey,
   RELEASE_IMPLEMENTATIONS,
   REQUIRED_RELEASE_SCENARIOS,
   type ReleaseScenarioKey,
@@ -17,6 +18,7 @@ export interface DatabaseRepresentativeOptions {
   readonly loadModule: (id: string) => Promise<ReleaseScenarioModule>;
   readonly environment?: Readonly<NodeJS.ProcessEnv>;
   readonly observe?: (receipt: ReleaseScenarioExecution) => void | Promise<void>;
+  readonly onFailure?: (key: string) => void;
   readonly freshOnly?: boolean;
   readonly signal?: AbortSignal;
 }
@@ -100,16 +102,21 @@ export async function runDatabaseRepresentativeRows(
       if (stopped) break;
       options.signal?.throwIfAborted();
       const scenario = cases.get(`${row.surface}/${row.id}`)!;
-      const receipt = await runReleaseScenario({
-        row,
-        scenario,
-        module,
-        packageDirectory: join(options.root, "examples", implementation),
-        interruptionModule: join(options.root, "examples", "shared", "test", "interruption-checkpoint.mjs"),
-        ...(options.environment === undefined ? {} : { environment: options.environment }),
-      });
-      requireProcessScope(receipt, row, target);
-      results.push(receipt);
+      try {
+        const receipt = await runReleaseScenario({
+          row,
+          scenario,
+          module,
+          packageDirectory: join(options.root, "examples", implementation),
+          interruptionModule: join(options.root, "examples", "shared", "test", "interruption-checkpoint.mjs"),
+          ...(options.environment === undefined ? {} : { environment: options.environment }),
+        });
+        requireProcessScope(receipt, row, target);
+        results.push(receipt);
+      } catch (error) {
+        options.onFailure?.(releaseScenarioKey(row));
+        throw error;
+      }
     }
     return results;
   }

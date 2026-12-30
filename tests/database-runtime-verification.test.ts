@@ -158,6 +158,8 @@ test.each([
 
 test.each([
   [["sqlite-prefix", "mysql-database", "postgres-schema"], ["postgres-schema", "mysql-database", "sqlite-prefix"], true],
+  [["postgres-schema"], ["postgres-schema"], false],
+  [["sqlite-prefix", "mysql-database"], ["mysql-database", "sqlite-prefix"], true],
   [["mysql-prefix"], ["mysql-prefix"], false],
 ] as const)("the hosted database target plan %j keeps fresh representative coverage", (requested, targets, referenceHost) => {
   const result = plan("--phase", "migration", "--phase", "functional", "--phase", "contention",

@@ -143,7 +143,10 @@ async function runFunctionalChecks(specs, environment, scratch, target, observe)
     await command("pnpm", [
       ...batch.args, "--reporter", "default", "--reporter", "json", "--outputFile", reportPath,
       "--reporter", join(root, "scripts/release-collection.mjs"),
-    ], { ...env, RESERBASE_RELEASE_COLLECTION: collectPath });
+    ], { ...env, RESERBASE_RELEASE_COLLECTION: collectPath }).catch((error) => {
+      process.stderr.write(`matrix-suite:${batch.id}\n`);
+      throw error;
+    });
     const executionMilliseconds = performance.now() - executionStarted;
     const collected = JSON.parse(await readFile(collectPath, "utf8"));
     const report = JSON.parse(await readFile(reportPath, "utf8"));
@@ -287,6 +290,7 @@ finally { db.close(); }`, join(root, "examples", "meeting-room", "package.json")
         return {
           root, environment, freshOnly, signal: abort.signal,
           loadModule: (id) => loader.ssrLoadModule(id),
+          onFailure(key) { process.stderr.write(`scenario-failed:${key}\n`); },
           async observe(receipt) {
             await write({ type: "representative-row", phase, target: target.key, ...receipt });
             process.stdout.write(`[${phase}/${target.key}] ${receipt.key} passed\n`);
@@ -299,9 +303,7 @@ finally { db.close(); }`, join(root, "examples", "meeting-room", "package.json")
         async observe(record) {
           if (record.state === "started") abort.signal.throwIfAborted();
           await write({ type: "gate", ...record });
-          if (record.state !== "failed") {
-            process.stdout.write(`[${record.phase}${record.target ? `/${record.target}` : ""}] ${record.state}\n`);
-          }
+          process.stdout.write(`[${record.phase}${record.target ? `/${record.target}` : ""}] ${record.state}\n`);
         },
         migration: (target) => migration.runMigrationMatrix(target, architecture),
         async functional(target) {

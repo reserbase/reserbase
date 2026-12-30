@@ -27,9 +27,11 @@ try {
 `;
 
 const setup = [
+  "echo runtime-check:install",
   "test \"$(pnpm --version)\" = " + pnpmVersion,
   "pnpm --version",
   "pnpm install --frozen-lockfile",
+  "echo runtime-check:native",
   "node -e '" + nativeProbe + "'",
 ];
 
@@ -40,16 +42,23 @@ const minimumFiles = [
 ];
 
 const minimumChecks = [
+  "echo runtime-check:build",
   "node scripts/verification-build.mjs ensure --package @reserbase/testing --package @reserbase/server",
+  "echo runtime-check:tests",
   "RESERBASE_BOOKING_LIST_DIALECTS=postgres,mysql,sqlite pnpm exec vitest run --project integration "
     + "--no-file-parallelism --no-allowOnly " + minimumFiles.join(" "),
+  "echo runtime-check:consumer",
   "node scripts/verify-package-contents.mjs --minimum-consumer /release-archives",
 ];
 
 const currentChecks = [
+  "echo runtime-check:build",
   "pnpm build:verification",
+  "echo runtime-check:types",
   "pnpm typecheck:verification",
+  "echo runtime-check:tests",
   "pnpm exec vitest run --config vitest.release.config.mjs --maxWorkers=2 --no-allowOnly",
+  "echo runtime-check:boundaries",
   "pnpm check:boundaries",
 ];
 

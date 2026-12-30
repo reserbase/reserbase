@@ -17,6 +17,7 @@ export default defineConfig({
       {
         test: {
           name: "unit",
+          globalSetup: [resolve(import.meta.dirname, "scripts/prepare-process-fixtures.mjs")],
           include: [
             "packages/**/test/**/*.test.ts",
             "packages/**/test/**/*.test.tsx",

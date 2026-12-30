@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import {
   mkdir,
@@ -13,7 +13,6 @@ import {
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
 
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
@@ -44,7 +43,6 @@ const preidentityMultipleFixturePath = resolve(
   import.meta.dirname,
   "../../../tests/fixtures/verification-preidentity-multiple.mjs",
 );
-const executeFile = promisify(execFile);
 const ownershipEnvironmentNames = Object.freeze([
   OWNED_PROCESS_ANCESTRY_ENV,
   OWNED_PROCESS_PARENT_ENV,
@@ -56,10 +54,7 @@ const inheritedOwnershipEnvironment = new Map(
   ownershipEnvironmentNames.map((name) => [name, process.env[name]]),
 );
 
-beforeAll(async () => {
-  await executeFile("pnpm", ["--filter", "@reserbase/testing", "build"], {
-    cwd: resolve(import.meta.dirname, "../../.."),
-  });
+beforeAll(() => {
   for (const name of ownershipEnvironmentNames) delete process.env[name];
 });
 

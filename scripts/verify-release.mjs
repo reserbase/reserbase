@@ -8,11 +8,14 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { requireFunctionalCoverage } from "./run-stage-6-database-functional.mjs";
+import { databasePhases, databaseTargets, requireFunctionalCoverage } from "./run-stage-6-database-functional.mjs";
 import { archiveSource, assertClosed, withDatabases } from "./verify-representative-scenarios.mjs";
 import { executeVerificationCommand } from "./verification-process.mjs";
 import { lambdaArtifactProof, lambdaEnvironment, privateOutputDirectory } from "./build-reference-lambda.mjs";
-import { publishBenchmarkFailure, publishDeliveryDiagnostics, ReleaseCommandError, releaseStepIds, runReleasePhase, withReleaseCleanup } from "./release-diagnostics.mjs";
+import {
+  publishBenchmarkFailure, publishDatabaseTimings, publishDeliveryDiagnostics, publishMatrixFailure,
+  ReleaseCommandError, releaseStepIds, runReleasePhase, withReleaseCleanup,
+} from "./release-diagnostics.mjs";
 import { assertSQLiteDeploymentDocumentation } from "./sqlite-release-documentation.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -21,14 +24,7 @@ const expectedCoverage = [
   "0", "1", "2", "2.1", "3", "4", "4.1", "4.2", "5", "5.1", "5.2", "6",
 ];
 const requiredProofs = releaseStepIds;
-const databaseTargets = {
-  "postgres-schema": { dialect: "postgres", namespaceStrategy: "schema", cases: [32, 23, 5, 77] },
-  "mysql-database": { dialect: "mysql", namespaceStrategy: "database", cases: [2, 0, 0, 7] },
-  "mysql-prefix": { dialect: "mysql", namespaceStrategy: "prefix", cases: [45, 0, 5, 77] },
-  "sqlite-prefix": { dialect: "sqlite", namespaceStrategy: "prefix", cases: [45, 0, 5, 77] },
-};
 export const releaseTargetKeys = Object.freeze(Object.keys(databaseTargets));
-const databasePhases = ["migration", "functional", "contention"];
 const databaseSurfaces = ["headless", "browser", "protocol", "contention"];
 const runtimeVariants = ["current", "minimum"];
 const packageNames = ["admin", "auth", "caldav", "cli", "core", "next", "notifications",
@@ -85,6 +81,15 @@ export function assertReleaseCoverage(steps) {
 function git(args) {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function trackedTestFiles() {
+  try {
+    return new Set(git(["ls-files", "-z", "--", "*.test.ts", "*.test.tsx"]).split("\0"));
+  } catch {
+    // Source-only runtime snapshots have no Git index. Suppress paths in that case.
+    return new Set();
+  }
 }
 
 function isMissing(error) {
@@ -443,7 +448,23 @@ export function createReleaseExecutor(runDirectory, abortSignal, environment) {
       return "";
     });
     const observedDelivery = id === "delivery-browser" && publishDeliveryDiagnostics(contents);
+    if (id === "database-verification") {
+      try {
+        const ledger = await readFile(join(runDirectory, "database.jsonl"), "utf8");
+        publishDatabaseTimings(ledger.trim().split("\n").map(JSON.parse));
+      } catch (error) {
+        // Setup errors can precede ledger creation. Never replace the command's exit status.
+        if (!isMissing(error)) process.stdout.write("matrix-timing:unavailable\n");
+      }
+    }
     if (failed) {
+      if (id === "runtime-verification" || id === "database-verification") {
+        try {
+          publishMatrixFailure(await readFile(log, "utf8"), trackedTestFiles());
+        } catch {
+          process.stdout.write("matrix-failure:diagnostics-unavailable\n");
+        }
+      }
       if (id === "reference-benchmarks") publishBenchmarkFailure(contents);
       throw new ReleaseCommandError(`${id} command failed. See ${log}`, result,
         id === "delivery-browser" && !observedDelivery ? "build" : undefined);

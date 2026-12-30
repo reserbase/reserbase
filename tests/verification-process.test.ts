@@ -23,7 +23,7 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
-import { beforeAll, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import {
   VERIFICATION_PROCESS_ANCESTRY_ENV,
@@ -66,13 +66,6 @@ const preidentityMultipleFixturePath = resolve(
   "fixtures/verification-preidentity-multiple.mjs",
 );
 const executeFile = promisify(execFile);
-
-beforeAll(async () => {
-  await executeFile("pnpm", ["--filter", "@reserbase/testing", "build"], {
-    cwd: resolve(import.meta.dirname, ".."),
-    timeout: 60_000,
-  });
-}, 120_000);
 
 test("keeps TypeScript and verifier ownership protocol variables in parity", () => {
   expect({
