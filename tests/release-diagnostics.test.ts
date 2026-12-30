@@ -6,6 +6,7 @@ import { expect, test, vi } from "vitest";
 import { assertSQLiteDeploymentDocumentation } from "../scripts/sqlite-release-documentation.mjs";
 import {
   ReleaseCommandError,
+  benchmarkValidationStage,
   publishBenchmarkFailure,
   publishDeliveryDiagnostics,
   reportDeliveryBrowserObservation,
@@ -14,6 +15,24 @@ import {
 } from "../scripts/release-diagnostics.mjs";
 
 const fakeSecret = "secret-test-session-token";
+
+test.each([
+  ["PostgreSQL read p95 is 333 ms, above 300 ms", "read-p95"],
+  ["PostgreSQL write p95 is 1005 ms, above 1000 ms", "write-p95"],
+  ["Dispatch timing did not follow the offered schedule", "dispatch"],
+  ["Ten booking attempts must overlap concurrently", "burst"],
+  ["Committed inventory capacity was oversold or did not match the successful booking", "capacity"],
+  ["Exactly one successful booking must match independent committed truth per burst", "booking"],
+  ["The other nine concurrent booking attempts must be expected capacity conflicts", "conflicts"],
+  ["PostgreSQL unexpected errors reached one percent", "error-rate"],
+  ["Sustained unrelated-read starvation during booking contention", "read-gap"],
+  [fakeSecret, "validation"],
+])("reports a fixed benchmark category for %s", (message, stage) => {
+  const records: string[] = [];
+  const category = benchmarkValidationStage(message + "\n" + fakeSecret);
+  publishBenchmarkFailure("benchmark-failure:postgres:" + category, (line: string) => records.push(line));
+  expect(records).toEqual([`benchmark-failure:postgres:${stage}\n`]);
+});
 
 test("only known benchmark stages reach the public failure log", () => {
   const records: string[] = [];

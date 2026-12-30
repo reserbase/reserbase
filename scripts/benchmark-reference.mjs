@@ -7,6 +7,7 @@ import { createConnection, createServer } from "node:net";
 import { arch, cpus, platform, release, tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { benchmarkValidationStage } from "./release-diagnostics.mjs";
 import { archiveSource } from "./verify-representative-scenarios.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -285,10 +286,7 @@ async function benchmark(engine, context) {
       "record", rawFile, join(output, `${engine}-result.json`)], { cwd: workspace, log });
   } catch (error) {
     const reason = await readFile(log, "utf8").catch(() => "");
-    if (reason.includes("PostgreSQL read p95 is")) stage = `${engine}:read-p95`;
-    if (reason.includes("PostgreSQL write p95 is")) stage = `${engine}:write-p95`;
-    if (reason.includes("Dispatch timing did not follow")) stage = `${engine}:dispatch`;
-    if (reason.includes("Ten booking attempts must overlap")) stage = `${engine}:burst`;
+    stage = `${engine}:${benchmarkValidationStage(reason)}`;
     throw error;
   }
 }

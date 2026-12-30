@@ -14,8 +14,9 @@ case "$mode" in
     ;;
 esac
 
+# SQLite runs the reference host browser smoke test in database-main.
 case "$mode" in
-  database-postgres|applications|delivery|serial)
+  database-postgres|database-main|applications|delivery|serial)
     test -x /usr/bin/google-chrome
     socket_directory="$(mktemp -d /tmp/rb.XXXXXX)"
     trap 'rm -rf -- "$socket_directory"' EXIT

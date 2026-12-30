@@ -73,10 +73,28 @@ export function publishMatrixFailure(log, tracked, write = stdout) {
   for (const failure of failures) write(`matrix-failure:${failure}\n`);
 }
 
+const benchmarkValidationMessages = {
+  "read-p95": "PostgreSQL read p95 is",
+  "write-p95": "PostgreSQL write p95 is",
+  dispatch: "Dispatch timing did not follow",
+  burst: "Ten booking attempts must overlap",
+  capacity: "Committed inventory capacity was oversold or did not match",
+  booking: "Exactly one successful booking must match independent committed truth",
+  conflicts: "The other nine concurrent booking attempts must be expected capacity conflicts",
+  "error-rate": "PostgreSQL unexpected errors reached one percent",
+  "read-gap": "Sustained unrelated-read starvation during booking contention",
+};
+
+export function benchmarkValidationStage(log) {
+  return Object.entries(benchmarkValidationMessages).find(([, message]) => log.includes(message))?.[0] ?? "validation";
+}
+
 export function publishBenchmarkFailure(output, write = stdout) {
   for (const line of output.split("\n")) {
+    const category = /^benchmark-failure:(?:postgres|mysql):([a-z0-9-]+)$/u.exec(line)?.[1];
     if (/^benchmark-failure:setup:(snapshot|image|install|build)$/u.test(line)
-      || /^benchmark-failure:(postgres|mysql):(database|seed|readiness|workload|resources|cleanup|validation|read-p95|write-p95|dispatch|burst)$/u.test(line)) {
+      || /^benchmark-failure:(postgres|mysql):(database|seed|readiness|workload|resources|cleanup|validation)$/u.test(line)
+      || (category && Object.hasOwn(benchmarkValidationMessages, category))) {
       write(line + "\n");
     }
   }

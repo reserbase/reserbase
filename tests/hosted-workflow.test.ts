@@ -14,7 +14,7 @@ afterEach(() => {
   }
 });
 
-function runHostedJob(mode: string, options: { cgroup?: string; commandStatus?: string } = {}) {
+function runHostedJob(mode: string, options: { cgroup?: string; commandStatus?: string; trace?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "reserbase-workflow-test-"));
   temporaryDirectories.push(directory);
   const bin = join(directory, "bin");
@@ -36,7 +36,7 @@ printf '%s\n' "$TMPDIR" "$(umask)" "$@"
 exit "$COMMAND_STATUS"
 `, { mode: 0o700 });
   writeFileSync(join(bin, "curl"), "#!/bin/sh\nexit 70\n", { mode: 0o700 });
-  const result = spawnSync("bash", [entry, mode, releaseDirectory], {
+  const result = spawnSync("bash", [...(options.trace ? ["-x"] : []), entry, mode, releaseDirectory], {
     encoding: "utf8",
     env: {
       ...process.env,
@@ -54,7 +54,6 @@ describe("hosted release job environment", () => {
     { mode: "prepare", dockerRequired: false, preparedArchives: false },
     { mode: "runtime-current", dockerRequired: true, preparedArchives: true },
     { mode: "runtime-minimum", dockerRequired: true, preparedArchives: true },
-    { mode: "database-main", dockerRequired: true, preparedArchives: true },
     { mode: "database-prefix", dockerRequired: true, preparedArchives: true },
     { mode: "benchmark", dockerRequired: true, preparedArchives: false },
     { mode: "aggregate", dockerRequired: false, preparedArchives: false },
@@ -72,6 +71,14 @@ describe("hosted release job environment", () => {
       ...(mode === "aggregate" ? ["--input", join(releaseDirectory, "input")] : []),
     ];
     expect(result.stdout.trim().split("\n").slice(-expectedCommand.length)).toEqual(expectedCommand);
+  });
+
+  it.each(["database-main", "database-postgres"])("checks browser prerequisites before starting %s", (mode) => {
+    // The fixture blocks downloads even on runners where Chrome is installed.
+    const { result } = runHostedJob(mode, { trace: true });
+    expect(result.stderr).toContain("test -x /usr/bin/google-chrome");
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).not.toContain("scripts/hosted-release.mjs");
   });
 
   it.each(["runtime-current", "runtime-minimum", "database-main", "database-postgres", "database-prefix"])("requires cgroup v2 before starting %s", (mode) => {
